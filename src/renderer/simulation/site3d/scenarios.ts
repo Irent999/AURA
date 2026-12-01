@@ -10,33 +10,33 @@ import type {
 } from "./types";
 
 export const SITE_ZONE_LABELS: Record<SiteZoneId, string> = {
-  center_plaza: "Центр площадки",
-  turbine_hall_1: "Машзал Блок 1",
-  turbine_hall_2: "Машзал Блок 2",
-  turbine_cutaway: "Разрез машзала ВВЭР-1000",
-  reactor_1: "Реактор Блок 1",
+  center_plaza: "Площадка АЭС",
+  turbine_hall_1: "Машзал 1",
+  turbine_hall_2: "Машзал 2",
+  turbine_cutaway: "Разрез ВВЭР-1000",
+  reactor_1: "Реактор 1",
   cooling_towers: "Градирни",
-  kpp_exit: "КПП / Выход",
+  kpp_exit: "КПП",
 };
 
 export const SCENARIO_LABELS: Record<SiteScenarioId, string> = {
   plume: "Непрерывный выброс",
   puff: "Разовый выброс (пафф)",
-  shortTerm: "Кратковременный острый сценарий",
-  longTerm: "Долговременный сценарий",
+  shortTerm: "Кратковременный острый",
+  longTerm: "Долговременный",
 };
 
 function buildStandardExits(analysis: SiteMetricsAnalysis): EmergencyExitSpec[] {
   return [
     {
       id: "exit_kpp_main",
-      label: "КПП-1 Южный выход",
+      label: "КПП-1 Южный",
       position: { ...analysis.anchors.kppExitMain },
       facingYaw: 0,
     },
     {
       id: "exit_kpp_west",
-      label: "КПП-2 Западный выход",
+      label: "КПП-2 Западный",
       position: { ...analysis.anchors.kppExitWest },
       facingYaw: Math.PI / 2,
     },
@@ -52,12 +52,11 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
     {
       id: "plume",
       title: "Непрерывный выброс",
-      shortTitle: "Непрерывный выброс",
+      shortTitle: "Непрерывный",
       code: "СЦ-01",
       behavior: "continuous",
       severity: "high",
-      summary:
-        "Стационарный шлейф от машзала Блока 1 и венттрубы ВТ-1 по вектору ветра; плановая эвакуация персонала и тушение маслосистемы.",
+      summary: "Устойчивый непрерывный шлейф Блока 1 и ВТ-1 по ветру.",
       focusZone: "turbine_hall_1",
       playerSpawn: { x: 1.12, y: g, z: 0.72 },
       fireTruckSpawn: { x: 1.24, y: g, z: 0.38 },
@@ -65,19 +64,21 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       hotspots: [
         {
           id: "plume-th1",
-          label: "Маслобак ТГ-1 (непрерывный дымовой факел)",
+          label: "Маслобак ТГ-1",
           position: { x: 0.45, y: g, z: -0.34 },
-          radiusMeters: 7.2,
+          elevationMeters: 0,
+          radiusMeters: 7.5,
           intensity: 1.0,
           radSourceWeight: 0.45,
           behavior: "continuous",
         },
         {
           id: "plume-vt1",
-          label: "Вентшахта Блока 1 (постоянный аэрозольный вынос)",
-          position: { x: 0.96, y: g, z: -1.42 },
-          radiusMeters: 5.5,
-          intensity: 0.85,
+          label: "Венттруба ВТ-1",
+          position: { x: a.ventStack1.x, y: g, z: a.ventStack1.z },
+          elevationMeters: 22,
+          radiusMeters: 6.2,
+          intensity: 0.92,
           radSourceWeight: 0.55,
           behavior: "continuous",
         },
@@ -110,7 +111,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         },
         {
           id: "npc-p4",
-          role: "Дежурный дозиметрист",
+          role: "Дозиметрист",
           spawn: { x: 1.04, y: g, z: 0.12 },
           targetExitId: "exit_kpp_main",
           speedMetersPerSec: 4.1,
@@ -136,16 +137,16 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       radSources: [
         {
           id: "rad-plume-th1",
-          label: "Шлейф машзала Блока 1",
+          label: "Машзал 1",
           position: { x: 0.45, y: g, z: -0.34 },
-          baseRateAt10mMicroSvH: 110,
+          baseRateAt10mMicroSvH: 115,
           linkedHotspotId: "plume-th1",
         },
         {
           id: "rad-plume-vt1",
-          label: "Выброс ВТ-1",
-          position: { x: 0.96, y: g, z: -1.42 },
-          baseRateAt10mMicroSvH: 190,
+          label: "Венттруба ВТ-1",
+          position: { x: a.ventStack1.x, y: g, z: a.ventStack1.z },
+          baseRateAt10mMicroSvH: 210,
           linkedHotspotId: "plume-vt1",
         },
       ],
@@ -153,12 +154,11 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
     {
       id: "puff",
       title: "Разовый выброс (пафф)",
-      shortTitle: "Разовый выброс (пафф)",
+      shortTitle: "Пафф",
       code: "СЦ-02",
       behavior: "puff",
       severity: "critical",
-      summary:
-        "Импульсное облако (пафф) от Блока 2, дрейфующее и расширяющееся по ветру; динамические пики дозиметра при прохождении облака.",
+      summary: "Импульсный взрывной выброс и дрейфующее пафф-облако Блока 2.",
       focusZone: "turbine_hall_2",
       playerSpawn: { x: 1.16, y: g, z: -0.35 },
       fireTruckSpawn: { x: 1.25, y: g, z: 0.15 },
@@ -166,19 +166,21 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       hotspots: [
         {
           id: "puff-b2-cloud",
-          label: "Источник пафф-облака (Блок 2)",
-          position: { x: 1.44, y: g, z: -1.05 },
-          radiusMeters: 7.5,
+          label: "Импульсный выброс Блока 2",
+          position: { x: a.reactor2.x, y: g, z: a.reactor2.z },
+          elevationMeters: 16,
+          radiusMeters: 9.0,
           intensity: 1.0,
           radSourceWeight: 0.85,
           behavior: "puff",
         },
         {
           id: "puff-b2-local",
-          label: "Локальное возгорание клапана (Блок 2)",
+          label: "Клапан ТГ-2",
           position: { x: 2.86, y: g, z: -0.45 },
-          radiusMeters: 5.5,
-          intensity: 0.85,
+          elevationMeters: 0,
+          radiusMeters: 6.2,
+          intensity: 0.9,
           radSourceWeight: 0.25,
           behavior: "continuous",
         },
@@ -245,15 +247,15 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       radSources: [
         {
           id: "rad-puff-cloud",
-          label: "Дрейфующее пафф-облако Блока 2",
-          position: { x: 1.44, y: g, z: -1.05 },
-          baseRateAt10mMicroSvH: 1150,
+          label: "Пафф-облако Блока 2",
+          position: { x: a.reactor2.x, y: g, z: a.reactor2.z },
+          baseRateAt10mMicroSvH: 1250,
           linkedHotspotId: "puff-b2-cloud",
           isPuffCloud: true,
         },
         {
           id: "rad-puff-vent",
-          label: "Аварийный клапан Блока 2",
+          label: "Клапан Блока 2",
           position: { x: 2.86, y: g, z: -0.45 },
           baseRateAt10mMicroSvH: 260,
           linkedHotspotId: "puff-b2-local",
@@ -263,42 +265,44 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
     {
       id: "shortTerm",
       title: "Кратковременный острый сценарий",
-      shortTitle: "Кратковременный острый",
+      shortTitle: "Острый",
       code: "СЦ-03",
       behavior: "acute",
       severity: "critical",
-      summary:
-        "Острая фаза аварии: интенсивные очаги возгорания на ОРУ-500 и у Блока 1, высокий локальный фон H*(10), экстренное тушение АЦ-40 и спринт-эвакуация.",
+      summary: "Одновременное интенсивное возгорание двух энергоблоков и ОРУ.",
       focusZone: "center_plaza",
       playerSpawn: { x: 1.15, y: g, z: 0.85 },
       fireTruckSpawn: { x: 1.22, y: g, z: 0.52 },
       fireTruckYaw: Math.PI - 0.25,
       hotspots: [
         {
+          id: "acute-block-1",
+          label: "Энергоблок 1",
+          position: { x: a.reactor1.x, y: g, z: a.reactor1.z },
+          elevationMeters: 16,
+          radiusMeters: 9.5,
+          intensity: 1.0,
+          radSourceWeight: 0.45,
+          behavior: "acute",
+        },
+        {
+          id: "acute-block-2",
+          label: "Энергоблок 2",
+          position: { x: a.reactor2.x, y: g, z: a.reactor2.z },
+          elevationMeters: 16,
+          radiusMeters: 9.5,
+          intensity: 1.0,
+          radSourceWeight: 0.45,
+          behavior: "acute",
+        },
+        {
           id: "acute-oru-1",
-          label: "Трансформатор Т-1 (острый пожар)",
+          label: "Трансформатор Т-1",
           position: { x: 0.98, y: g, z: 0.08 },
-          radiusMeters: 7.5,
+          elevationMeters: 0,
+          radiusMeters: 7.2,
           intensity: 1.0,
-          radSourceWeight: 0.35,
-          behavior: "acute",
-        },
-        {
-          id: "acute-th1",
-          label: "Эстакада машзала Блока 1",
-          position: { x: 0.48, y: g, z: -0.35 },
-          radiusMeters: 7.0,
-          intensity: 1.0,
-          radSourceWeight: 0.4,
-          behavior: "acute",
-        },
-        {
-          id: "acute-oru-2",
-          label: "Трансформатор связи Т-2",
-          position: { x: 2.88, y: g, z: 0.14 },
-          radiusMeters: 6.8,
-          intensity: 0.95,
-          radSourceWeight: 0.25,
+          radSourceWeight: 0.3,
           behavior: "acute",
         },
       ],
@@ -356,17 +360,24 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       radSources: [
         {
           id: "rad-acute-1",
-          label: "Очаг Т-1 / Машзал 1",
-          position: { x: 0.72, y: g, z: -0.14 },
-          baseRateAt10mMicroSvH: 640,
-          linkedHotspotId: "acute-oru-1",
+          label: "Энергоблок 1",
+          position: { x: a.reactor1.x, y: g, z: a.reactor1.z },
+          baseRateAt10mMicroSvH: 720,
+          linkedHotspotId: "acute-block-1",
         },
         {
           id: "rad-acute-2",
-          label: "Очаг промплощадки ОРУ",
-          position: { x: 2.88, y: g, z: 0.14 },
-          baseRateAt10mMicroSvH: 310,
-          linkedHotspotId: "acute-oru-2",
+          label: "Энергоблок 2",
+          position: { x: a.reactor2.x, y: g, z: a.reactor2.z },
+          baseRateAt10mMicroSvH: 690,
+          linkedHotspotId: "acute-block-2",
+        },
+        {
+          id: "rad-acute-oru",
+          label: "Трансформатор Т-1",
+          position: { x: 0.98, y: g, z: 0.08 },
+          baseRateAt10mMicroSvH: 290,
+          linkedHotspotId: "acute-oru-1",
         },
       ],
     },
@@ -377,29 +388,40 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       code: "СЦ-04",
       behavior: "chronic",
       severity: "chronic",
-      summary:
-        "Длительное остаточное задымление и поверхностное загрязнение территории (контуры отложений по ветру); контроль накопленной дозы и вывод сменного персонала.",
+      summary: "Затяжное тление и распределённое поверхностное загрязнение площадки.",
       focusZone: "cooling_towers",
       playerSpawn: { x: 1.14, y: g, z: 1.45 },
       fireTruckSpawn: { x: 1.25, y: g, z: 1.05 },
       fireTruckYaw: Math.PI,
       contaminationOrigin: { x: 1.18, y: g, z: 1.85 },
-      contaminationRadiusMeters: 135,
+      contaminationRadiusMeters: 145,
       hotspots: [
         {
           id: "chronic-1",
-          label: "Зона остаточного тления (Южная эстакада)",
+          label: "Южная эстакада",
           position: { x: 1.02, y: g, z: 2.05 },
-          radiusMeters: 6.5,
-          intensity: 0.72,
+          elevationMeters: 0,
+          radiusMeters: 7.0,
+          intensity: 0.78,
           radSourceWeight: 0.3,
           behavior: "chronic",
         },
         {
           id: "chronic-2",
-          label: "Задымление у градирен 1/2",
+          label: "Сектор градирен",
           position: { x: 1.38, y: g, z: 2.65 },
-          radiusMeters: 6.5,
+          elevationMeters: 0,
+          radiusMeters: 7.0,
+          intensity: 0.74,
+          radSourceWeight: 0.25,
+          behavior: "chronic",
+        },
+        {
+          id: "chronic-3",
+          label: "Сектор машзала 1",
+          position: { x: 0.45, y: g, z: 0.65 },
+          elevationMeters: 0,
+          radiusMeters: 6.2,
           intensity: 0.68,
           radSourceWeight: 0.25,
           behavior: "chronic",
@@ -459,17 +481,24 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
       radSources: [
         {
           id: "rad-chronic-plaza",
-          label: "Поверхностное загрязнение (сектор градирен)",
+          label: "След у градирен",
           position: { x: 1.18, y: g, z: 2.1 },
-          baseRateAt10mMicroSvH: 38,
+          baseRateAt10mMicroSvH: 48,
           linkedHotspotId: "chronic-1",
         },
         {
           id: "rad-chronic-south",
-          label: "След выпадений на промплощадке",
+          label: "Отложения на площадке",
           position: { x: 1.38, y: g, z: 2.65 },
-          baseRateAt10mMicroSvH: 26,
+          baseRateAt10mMicroSvH: 34,
           linkedHotspotId: "chronic-2",
+        },
+        {
+          id: "rad-chronic-th1",
+          label: "Фон промплощадки",
+          position: { x: 0.45, y: g, z: 0.65 },
+          baseRateAt10mMicroSvH: 28,
+          linkedHotspotId: "chronic-3",
         },
       ],
     },
@@ -503,9 +532,9 @@ export function getZoneCameraTarget(
         sceneMode: "genplan",
         target: { x: a.turbineHall1.x + 18 * s, y: g + 12 * s, z: a.turbineHall1.z },
         position: {
-          x: a.turbineHall1.x + 110 * s,
-          y: g + 58 * s,
-          z: a.turbineHall1.z + 95 * s,
+          x: a.turbineHall1.x + 115 * s,
+          y: g + 62 * s,
+          z: a.turbineHall1.z + 100 * s,
         },
       };
     case "turbine_hall_2":
@@ -513,9 +542,9 @@ export function getZoneCameraTarget(
         sceneMode: "genplan",
         target: { x: a.turbineHall2.x, y: g + 12 * s, z: a.turbineHall2.z },
         position: {
-          x: a.turbineHall2.x + 105 * s,
-          y: g + 58 * s,
-          z: a.turbineHall2.z + 95 * s,
+          x: a.turbineHall2.x + 110 * s,
+          y: g + 62 * s,
+          z: a.turbineHall2.z + 100 * s,
         },
       };
     case "reactor_1":
@@ -523,9 +552,9 @@ export function getZoneCameraTarget(
         sceneMode: "genplan",
         target: { x: a.reactor1.x, y: g + 25 * s, z: a.reactor1.z },
         position: {
-          x: a.reactor1.x + 120 * s,
-          y: g + 75 * s,
-          z: a.reactor1.z + 115 * s,
+          x: a.reactor1.x + 125 * s,
+          y: g + 78 * s,
+          z: a.reactor1.z + 118 * s,
         },
       };
     case "cooling_towers":
@@ -533,9 +562,9 @@ export function getZoneCameraTarget(
         sceneMode: "genplan",
         target: { x: a.coolingTowers.x, y: g + 22 * s, z: a.coolingTowers.z },
         position: {
-          x: a.coolingTowers.x + 145 * s,
-          y: g + 85 * s,
-          z: a.coolingTowers.z + 135 * s,
+          x: a.coolingTowers.x + 150 * s,
+          y: g + 88 * s,
+          z: a.coolingTowers.z + 140 * s,
         },
       };
     case "kpp_exit":
@@ -552,11 +581,11 @@ export function getZoneCameraTarget(
     default:
       return {
         sceneMode: "genplan",
-        target: { x: a.playerSpawn.x, y: g + 12 * s, z: a.playerSpawn.z - 25 * s },
+        target: { x: a.playerSpawn.x, y: g + 14 * s, z: a.playerSpawn.z - 35 * s },
         position: {
-          x: a.playerSpawn.x + 165 * s,
-          y: g + 105 * s,
-          z: a.playerSpawn.z + 190 * s,
+          x: a.playerSpawn.x + 185 * s,
+          y: g + 118 * s,
+          z: a.playerSpawn.z + 205 * s,
         },
       };
   }
@@ -578,7 +607,7 @@ export function computeLiveDosimeter(
 ): DosimeterReading {
   const naturalBackground = 0.14;
   let totalMicroSvH = naturalBackground;
-  let nearestLabel = "Естественный фон площадки";
+  let nearestLabel = "Фон площадки";
   let nearestDistMeters = Infinity;
 
   const windRad = (windDirDeg * Math.PI) / 180;
@@ -591,13 +620,12 @@ export function computeLiveDosimeter(
     let puffPulseFactor = 1.0;
 
     if (src.isPuffCloud) {
-      // Track the moving aerosol puff center along the wind vector (6s cycle matching proceduralEntities)
-      const cycle = (elapsedSec % 6.0) / 6.0;
-      const effectiveWind = Math.max(1.5, Math.min(windSpeedMs, 15));
-      const driftUnits = effectiveWind * unitScale * cycle * 7.5;
+      const cycle = (elapsedSec % 6.5) / 6.5;
+      const effectiveWind = Math.max(1.8, Math.min(windSpeedMs, 15));
+      const driftUnits = effectiveWind * unitScale * Math.pow(cycle, 0.85) * 9.5;
       effX += wx * driftUnits;
       effZ += wz * driftUnits;
-      puffPulseFactor = 0.3 + 0.9 * Math.sin(cycle * Math.PI);
+      puffPulseFactor = 0.25 + 1.05 * Math.sin(Math.min(1, cycle * 1.15) * Math.PI);
     }
 
     const dxMeters = (probePos.x - effX) / unitScale;

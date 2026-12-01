@@ -4,6 +4,8 @@ export type SiteScenarioId = "plume" | "puff" | "shortTerm" | "longTerm";
 
 export type ViewControlMode = "orbit" | "first_person" | "fire_truck";
 
+export type HeldToolId = "dosimeter" | "extinguisher" | "hose";
+
 export type SiteZoneId =
   | "center_plaza"
   | "turbine_hall_1"
@@ -66,6 +68,8 @@ export interface FireHotspotSpec {
   id: string;
   label: string;
   position: Vec3Tuple;
+  /** Optional vertical height offset in meters (e.g. roof/stack height) */
+  elevationMeters?: number;
   /** Radius in real meters */
   radiusMeters: number;
   /** Initial fire intensity 0..1 */
@@ -140,14 +144,25 @@ export interface SimulationHudSnapshot {
   activeFires: number;
   totalFires: number;
   extinguishedFires: number;
+  extinguishProgressPct: number;
   evacuatedNpcs: number;
   totalNpcs: number;
   sirenActive: boolean;
   truckHoseActive: boolean;
   handExtinguisherActive: boolean;
+  hoseStreamActive: boolean;
+  hoseAvailable: boolean;
+  hoseConnected: boolean;
+  hoseLengthMeters: number;
+  nearTruck: boolean;
+  nearTruckRear: boolean;
+  heldTool: HeldToolId;
+  controlMode: ViewControlMode;
   truckSpeedKmh: number;
   activeSceneMode: "genplan" | "cutaway";
   distanceToNearestFireMeters: number | null;
+  vrSupported: boolean;
+  vrActive: boolean;
 }
 
 export interface RaycastTargets {

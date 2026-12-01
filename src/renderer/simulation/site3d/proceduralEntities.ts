@@ -1,9 +1,72 @@
 import * as THREE from "three";
+import type { HeldToolId, PlumeVisualBehavior } from "./types";
 
-let sharedParticleTex: THREE.CanvasTexture | null = null;
+let sharedFlameTex: THREE.CanvasTexture | null = null;
+let sharedSmokeTex: THREE.CanvasTexture | null = null;
+let sharedWaterTex: THREE.CanvasTexture | null = null;
 
-function getSoftParticleTexture(): THREE.CanvasTexture {
-  if (sharedParticleTex) return sharedParticleTex;
+function getFlameParticleTexture(): THREE.CanvasTexture {
+  if (sharedFlameTex) return sharedFlameTex;
+  const size = 96;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const c = size / 2;
+
+  const grad = ctx.createRadialGradient(c, c * 1.05, 2, c, c, c);
+  grad.addColorStop(0, "rgba(255, 255, 255, 1)");
+  grad.addColorStop(0.28, "rgba(255, 240, 175, 0.96)");
+  grad.addColorStop(0.6, "rgba(255, 130, 30, 0.58)");
+  grad.addColorStop(1, "rgba(220, 38, 38, 0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedFlameTex = tex;
+  return tex;
+}
+
+function getSmokeParticleTexture(): THREE.CanvasTexture {
+  if (sharedSmokeTex) return sharedSmokeTex;
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const c = size / 2;
+
+  // Multi-lobe turbulent cloud puff silhouette for dense volumetric smoke
+  const lobes = [
+    { x: c, y: c, r: 44, a: 0.92 },
+    { x: c - 15, y: c - 10, r: 30, a: 0.78 },
+    { x: c + 16, y: c - 12, r: 28, a: 0.78 },
+    { x: c - 14, y: c + 14, r: 29, a: 0.72 },
+    { x: c + 14, y: c + 13, r: 30, a: 0.72 },
+  ];
+
+  for (const lobe of lobes) {
+    const grad = ctx.createRadialGradient(lobe.x, lobe.y, 3, lobe.x, lobe.y, lobe.r);
+    grad.addColorStop(0, `rgba(255,255,255,${lobe.a})`);
+    grad.addColorStop(0.55, `rgba(255,255,255,${lobe.a * 0.65})`);
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(lobe.x, lobe.y, lobe.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedSmokeTex = tex;
+  return tex;
+}
+
+function getWaterParticleTexture(): THREE.CanvasTexture {
+  if (sharedWaterTex) return sharedWaterTex;
   const size = 64;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -11,7 +74,7 @@ function getSoftParticleTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d")!;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
   grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.45, "rgba(255,255,255,0.75)");
+  grad.addColorStop(0.5, "rgba(255,255,255,0.75)");
   grad.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -19,7 +82,7 @@ function getSoftParticleTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  sharedParticleTex = tex;
+  sharedWaterTex = tex;
   return tex;
 }
 
@@ -28,6 +91,8 @@ export interface FireTruckRig {
   wheels: THREE.Mesh[];
   monitorPivot: THREE.Group;
   nozzleTip: THREE.Object3D;
+  rearHoseSocket: THREE.Object3D;
+  rearCouplingMat: THREE.MeshStandardMaterial;
   beaconBlueMat: THREE.MeshStandardMaterial;
   beaconRedMat: THREE.MeshStandardMaterial;
   beaconBlueLight: THREE.PointLight;
@@ -38,6 +103,7 @@ export interface FireTruckRig {
 /**
  * Composite KAMAZ AC-40 fire truck scaled strictly to real-world meters * unitScale:
  * Length ~8.2 m, Width ~2.5 m, Height ~3.2 m, bottom-center pivoted at y = 0.
+ * Includes rear pump outlet socket & hose reel for dismounted hose firefighting.
  */
 export function createFireTruckRig(unitScale: number): FireTruckRig {
   const s = unitScale;
@@ -65,6 +131,21 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
   );
   const shutterMetal = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.75 }),
+  );
+  const brassMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.3, metalness: 0.8 }),
+  );
+  const rearCouplingMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.35,
+      roughness: 0.35,
+      metalness: 0.65,
+    }),
+  );
+  const hoseCoilMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.65, metalness: 0.08 }),
   );
   const glassMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.8 }),
@@ -115,7 +196,7 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
   cab.castShadow = true;
   group.add(cab);
 
-  // White MCHS stripe on cab & body
+  // White MCHS stripe
   const stripe = new THREE.Mesh(
     trackGeom(new THREE.BoxGeometry(2.46 * s, 0.28 * s, 7.65 * s)),
     whiteStripe,
@@ -140,11 +221,48 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
   tankBody.castShadow = true;
   group.add(tankBody);
 
-  // Side silver equipment shutters (left & right)
-  const shutterGeo = trackGeom(new THREE.BoxGeometry(2.48 * s, 1.15 * s, 3.9 * s));
-  const shutters = new THREE.Mesh(shutterGeo, shutterMetal);
+  // Side silver equipment shutters
+  const shutters = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(2.48 * s, 1.15 * s, 3.9 * s)),
+    shutterMetal,
+  );
   shutters.position.set(0, 1.85 * s, -1.3 * s);
   group.add(shutters);
+
+  // Rear Pump Compartment Panel + Coiled Fire Hose Reel + Discharge Valve
+  const pumpPanel = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(1.95 * s, 1.35 * s, 0.12 * s)),
+    shutterMetal,
+  );
+  pumpPanel.position.set(0, 1.42 * s, -3.95 * s);
+  group.add(pumpPanel);
+
+  const hoseDrum = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 0.42 * s, 14)),
+    hoseCoilMat,
+  );
+  hoseDrum.rotation.z = Math.PI / 2;
+  hoseDrum.position.set(-0.42 * s, 1.32 * s, -4.08 * s);
+  group.add(hoseDrum);
+
+  const dischargeValve = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.11 * s, 0.12 * s, 0.24 * s, 12)),
+    brassMat,
+  );
+  dischargeValve.rotation.x = Math.PI / 2;
+  dischargeValve.position.set(0.35 * s, 1.15 * s, -4.06 * s);
+  group.add(dischargeValve);
+
+  const couplingCollar = new THREE.Mesh(
+    trackGeom(new THREE.TorusGeometry(0.13 * s, 0.04 * s, 8, 16)),
+    rearCouplingMat,
+  );
+  couplingCollar.position.set(0.35 * s, 1.15 * s, -4.18 * s);
+  group.add(couplingCollar);
+
+  const rearHoseSocket = new THREE.Object3D();
+  rearHoseSocket.position.set(0.35 * s, 1.15 * s, -4.2 * s);
+  group.add(rearHoseSocket);
 
   // Front bumper + headlights
   const bumper = new THREE.Mesh(
@@ -186,15 +304,15 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
   redCap.position.set(0.62 * s, 3.12 * s, 2.85 * s);
   group.add(redCap);
 
-  const beaconBlueLight = new THREE.PointLight(0x3b82f6, 0, 28 * s, 1.5);
+  const beaconBlueLight = new THREE.PointLight(0x3b82f6, 0, 30 * s, 1.5);
   beaconBlueLight.position.set(-0.62 * s, 3.45 * s, 2.85 * s);
   group.add(beaconBlueLight);
 
-  const beaconRedLight = new THREE.PointLight(0xef4444, 0, 28 * s, 1.5);
+  const beaconRedLight = new THREE.PointLight(0xef4444, 0, 30 * s, 1.5);
   beaconRedLight.position.set(0.62 * s, 3.45 * s, 2.85 * s);
   group.add(beaconRedLight);
 
-  // Roof water monitor turret (+Z forward default)
+  // Roof water monitor turret
   const monitorPivot = new THREE.Group();
   monitorPivot.position.set(0.55 * s, 3.05 * s, 0.7 * s);
   const turretBase = new THREE.Mesh(
@@ -216,7 +334,7 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
   monitorPivot.add(nozzleTip);
   group.add(monitorPivot);
 
-  // 6 Wheels (front steer axle + twin rear axles)
+  // 6 Wheels
   const wheelGeo = trackGeom(new THREE.CylinderGeometry(0.52 * s, 0.52 * s, 0.34 * s, 14));
   wheelGeo.rotateZ(Math.PI / 2);
   const wheelZPositions = [2.45 * s, -1.2 * s, -2.55 * s];
@@ -236,12 +354,645 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
     wheels,
     monitorPivot,
     nozzleTip,
+    rearHoseSocket,
+    rearCouplingMat,
     beaconBlueMat,
     beaconRedMat,
     beaconBlueLight,
     beaconRedLight,
     dispose: () => {
       for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/**
+ * Shared composite tool builder used for both desktop first-person hands and VR controllers.
+ */
+function buildDosimeterMesh(
+  scale: number,
+  disposables: { dispose: () => void }[],
+): { group: THREE.Group; updateDisplay: (doseMicroSvH: number, danger: string) => void } {
+  const s = scale;
+  const group = new THREE.Group();
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const yellowCase = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.42, metalness: 0.12 }),
+  );
+  const rubberGrip = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.82, metalness: 0.1 }),
+  );
+  const chromeMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.85 }),
+  );
+
+  // Canvas LCD screen showing live H*(10)
+  const lcdCanvas = document.createElement("canvas");
+  lcdCanvas.width = 160;
+  lcdCanvas.height = 96;
+  const lcdCtx = lcdCanvas.getContext("2d")!;
+  const lcdTex = new THREE.CanvasTexture(lcdCanvas);
+  lcdTex.colorSpace = THREE.SRGBColorSpace;
+  disposables.push(lcdTex);
+
+  const lcdMat = trackMat(new THREE.MeshBasicMaterial({ map: lcdTex }));
+
+  let lastRenderedText = "";
+  const updateDisplay = (doseMicroSvH: number, zone: string) => {
+    const txt =
+      doseMicroSvH >= 1000
+        ? `${(doseMicroSvH / 1000).toFixed(2)} mSv/h`
+        : `${doseMicroSvH.toFixed(2)} uSv/h`;
+    const key = `${txt}|${zone}`;
+    if (key === lastRenderedText) return;
+    lastRenderedText = key;
+
+    lcdCtx.fillStyle = "#0b1520";
+    lcdCtx.fillRect(0, 0, 160, 96);
+    lcdCtx.strokeStyle =
+      zone === "danger"
+        ? "#ef4444"
+        : zone === "high"
+          ? "#f97316"
+          : zone === "elevated"
+            ? "#eab308"
+            : "#22c55e";
+    lcdCtx.lineWidth = 4;
+    lcdCtx.strokeRect(4, 4, 152, 88);
+
+    lcdCtx.fillStyle = "#94a3b8";
+    lcdCtx.font = "bold 14px monospace";
+    lcdCtx.fillText("H*(10)", 14, 24);
+
+    lcdCtx.fillStyle = lcdCtx.strokeStyle;
+    lcdCtx.font = "bold 24px monospace";
+    lcdCtx.fillText(txt, 14, 58);
+
+    lcdCtx.fillStyle = "#cbd5e1";
+    lcdCtx.font = "12px monospace";
+    lcdCtx.fillText(
+      zone === "danger"
+        ? "DANGER"
+        : zone === "high"
+          ? "HIGH"
+          : zone === "elevated"
+            ? "ELEV"
+            : "NORM",
+      14,
+      80,
+    );
+    lcdTex.needsUpdate = true;
+  };
+  updateDisplay(0.14, "normal");
+
+  // Main body
+  const body = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.085 * s, 0.042 * s, 0.165 * s)),
+    yellowCase,
+  );
+  group.add(body);
+
+  // Rubber side bumpers / handle
+  const handle = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.068 * s, 0.085 * s, 0.055 * s)),
+    rubberGrip,
+  );
+  handle.position.set(0, -0.05 * s, 0.04 * s);
+  group.add(handle);
+
+  // Front gamma probe cylinder
+  const probe = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.014 * s, 0.018 * s, 0.095 * s, 10)),
+    chromeMat,
+  );
+  probe.rotation.x = Math.PI / 2;
+  probe.position.set(0, 0, -0.125 * s);
+  group.add(probe);
+
+  // Top angled LCD screen
+  const screen = new THREE.Mesh(trackGeom(new THREE.PlaneGeometry(0.065 * s, 0.045 * s)), lcdMat);
+  screen.rotation.x = -Math.PI / 2 + 0.15;
+  screen.position.set(0, 0.023 * s, -0.015 * s);
+  group.add(screen);
+
+  return { group, updateDisplay };
+}
+
+function buildExtinguisherMesh(
+  scale: number,
+  disposables: { dispose: () => void }[],
+): { group: THREE.Group; nozzleTip: THREE.Object3D } {
+  const s = scale;
+  const group = new THREE.Group();
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const redCan = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.3, metalness: 0.25 }),
+  );
+  const darkMetal = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.5 }),
+  );
+  const brass = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.8 }),
+  );
+  const labelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }));
+
+  // Pressurized cylinder
+  const tank = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.072 * s, 0.072 * s, 0.36 * s, 14)),
+    redCan,
+  );
+  tank.position.set(0, -0.08 * s, 0);
+  group.add(tank);
+
+  // White instruction collar band
+  const collar = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.074 * s, 0.074 * s, 0.08 * s, 14)),
+    labelMat,
+  );
+  collar.position.set(0, -0.04 * s, 0);
+  group.add(collar);
+
+  // Dome cap & valve assembly
+  const cap = new THREE.Mesh(
+    trackGeom(new THREE.SphereGeometry(0.072 * s, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+    redCan,
+  );
+  cap.position.set(0, 0.1 * s, 0);
+  group.add(cap);
+
+  const valve = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.02 * s, 0.025 * s, 0.06 * s, 10)),
+    brass,
+  );
+  valve.position.set(0, 0.18 * s, 0);
+  group.add(valve);
+
+  // Trigger lever
+  const lever = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.024 * s, 0.016 * s, 0.11 * s)),
+    darkMetal,
+  );
+  lever.position.set(0, 0.21 * s, 0.03 * s);
+  lever.rotation.x = 0.2;
+  group.add(lever);
+
+  // Conical discharge horn pointing forward (-Z)
+  const horn = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.034 * s, 0.015 * s, 0.22 * s, 12)),
+    darkMetal,
+  );
+  horn.rotation.x = Math.PI / 2;
+  horn.position.set(-0.02 * s, 0.15 * s, -0.15 * s);
+  group.add(horn);
+
+  const nozzleTip = new THREE.Object3D();
+  nozzleTip.position.set(-0.02 * s, 0.15 * s, -0.27 * s);
+  group.add(nozzleTip);
+
+  return { group, nozzleTip };
+}
+
+function buildHoseBranchpipeMesh(
+  scale: number,
+  disposables: { dispose: () => void }[],
+): { group: THREE.Group; nozzleTip: THREE.Object3D; hoseTail: THREE.Object3D } {
+  const s = scale;
+  const group = new THREE.Group();
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const redBody = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.4, metalness: 0.3 }),
+  );
+  const brassMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.28, metalness: 0.85 }),
+  );
+  const gripMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 }));
+
+  // Main barrel (-Z forward)
+  const barrel = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.026 * s, 0.036 * s, 0.34 * s, 12)),
+    redBody,
+  );
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0, -0.05 * s);
+  group.add(barrel);
+
+  // Brass tip & coupling ring
+  const tip = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.032 * s, 0.022 * s, 0.1 * s, 12)),
+    brassMat,
+  );
+  tip.rotation.x = Math.PI / 2;
+  tip.position.set(0, 0, -0.25 * s);
+  group.add(tip);
+
+  const coupling = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.044 * s, 0.044 * s, 0.06 * s, 12)),
+    brassMat,
+  );
+  coupling.rotation.x = Math.PI / 2;
+  coupling.position.set(0, 0, 0.13 * s);
+  group.add(coupling);
+
+  // Pistol grip + shutoff handle
+  const pistolGrip = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.034 * s, 0.11 * s, 0.045 * s)),
+    gripMat,
+  );
+  pistolGrip.position.set(0, -0.065 * s, 0.02 * s);
+  pistolGrip.rotation.x = 0.18;
+  group.add(pistolGrip);
+
+  const shutoff = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.05 * s, 0.04 * s, 0.02 * s)),
+    gripMat,
+  );
+  shutoff.position.set(0, 0.045 * s, -0.04 * s);
+  group.add(shutoff);
+
+  const nozzleTip = new THREE.Object3D();
+  nozzleTip.position.set(0, 0, -0.31 * s);
+  group.add(nozzleTip);
+
+  const hoseTail = new THREE.Object3D();
+  hoseTail.position.set(0, 0, 0.17 * s);
+  group.add(hoseTail);
+
+  return { group, nozzleTip, hoseTail };
+}
+
+export interface FirstPersonHandRig {
+  group: THREE.Group;
+  leftHand: THREE.Group;
+  rightHand: THREE.Group;
+  extinguisherTip: THREE.Object3D;
+  hoseTip: THREE.Object3D;
+  hoseTail: THREE.Object3D;
+  update: (
+    tool: HeldToolId,
+    doseMicroSvH: number,
+    zone: string,
+    walkBobPhase: number,
+    isMoving: boolean,
+    isSpraying: boolean,
+  ) => void;
+  dispose: () => void;
+}
+
+/**
+ * First-person camera-attached viewmodel hands:
+ * Left hand holds live yellow Dosimeter (never empty-handed);
+ * Right hand holds switchable Extinguisher, Hose Branchpipe, or Survey Probe.
+ */
+export function createFirstPersonHandRig(unitScale: number): FirstPersonHandRig {
+  const s = unitScale;
+  const group = new THREE.Group();
+  group.name = "FirstPerson_Viewmodel";
+
+  const disposables: { dispose: () => void }[] = [];
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const sleeveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.65 }));
+  const gloveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78 }));
+
+  // Left Hand + Dosimeter
+  const leftHand = new THREE.Group();
+  const leftSleeve = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.075 * s, 0.075 * s, 0.24 * s)),
+    sleeveMat,
+  );
+  leftSleeve.position.set(-0.02 * s, -0.05 * s, 0.14 * s);
+  leftHand.add(leftSleeve);
+
+  const dosimeter = buildDosimeterMesh(s, disposables);
+  leftHand.add(dosimeter.group);
+  group.add(leftHand);
+
+  // Right Hand + Switchable Tools
+  const rightHand = new THREE.Group();
+  const rightSleeve = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.08 * s, 0.08 * s, 0.24 * s)),
+    sleeveMat,
+  );
+  rightSleeve.position.set(0.03 * s, -0.09 * s, 0.15 * s);
+  rightHand.add(rightSleeve);
+
+  const rightGlove = new THREE.Mesh(
+    trackGeom(new THREE.BoxGeometry(0.065 * s, 0.06 * s, 0.08 * s)),
+    gloveMat,
+  );
+  rightGlove.position.set(0.02 * s, -0.04 * s, 0.02 * s);
+  rightHand.add(rightGlove);
+
+  const extinguisher = buildExtinguisherMesh(s, disposables);
+  rightHand.add(extinguisher.group);
+
+  const hoseBranch = buildHoseBranchpipeMesh(s, disposables);
+  rightHand.add(hoseBranch.group);
+
+  // Telescopic survey probe (shown in right hand when [1] Dosimeter is focused)
+  const probeGroup = new THREE.Group();
+  const probeRod = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.01 * s, 0.012 * s, 0.34 * s, 8)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.25 })),
+  );
+  probeRod.rotation.x = Math.PI / 2 - 0.15;
+  probeRod.position.set(0, -0.01 * s, -0.14 * s);
+  probeGroup.add(probeRod);
+  const probeSensor = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.022 * s, 0.022 * s, 0.08 * s, 10)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })),
+  );
+  probeSensor.rotation.x = Math.PI / 2 - 0.15;
+  probeSensor.position.set(0, 0.015 * s, -0.32 * s);
+  probeGroup.add(probeSensor);
+  rightHand.add(probeGroup);
+
+  group.add(rightHand);
+
+  const update = (
+    tool: HeldToolId,
+    doseMicroSvH: number,
+    zone: string,
+    walkBobPhase: number,
+    isMoving: boolean,
+    isSpraying: boolean,
+  ) => {
+    dosimeter.updateDisplay(doseMicroSvH, zone);
+
+    const bobX = isMoving
+      ? Math.sin(walkBobPhase) * 0.012 * s
+      : Math.sin(walkBobPhase * 0.2) * 0.002 * s;
+    const bobY = isMoving ? Math.abs(Math.cos(walkBobPhase)) * 0.014 * s : 0;
+
+    // Position left hand (dosimeter rises forward/center-left when [1] Dosimeter is selected)
+    if (tool === "dosimeter") {
+      leftHand.position.set(-0.16 * s + bobX, -0.15 * s + bobY, -0.34 * s);
+      leftHand.rotation.set(0.14, 0.26, -0.06);
+    } else {
+      leftHand.position.set(-0.24 * s + bobX, -0.2 * s + bobY, -0.38 * s);
+      leftHand.rotation.set(0.08, 0.18, -0.04);
+    }
+
+    // Position right hand & switch visible right-hand tool
+    extinguisher.group.visible = tool === "extinguisher";
+    hoseBranch.group.visible = tool === "hose";
+    probeGroup.visible = tool === "dosimeter";
+
+    const recoil = isSpraying ? 0.016 * s : 0;
+    if (tool === "extinguisher") {
+      rightHand.position.set(0.24 * s - bobX, -0.2 * s + bobY, -0.4 * s + recoil);
+      rightHand.rotation.set(isSpraying ? 0.05 : 0, -0.14, 0.04);
+    } else if (tool === "hose") {
+      rightHand.position.set(0.21 * s - bobX, -0.18 * s + bobY, -0.38 * s + recoil);
+      rightHand.rotation.set(isSpraying ? 0.04 : 0, -0.12, 0.02);
+    } else {
+      rightHand.position.set(0.24 * s - bobX, -0.23 * s + bobY, -0.38 * s);
+      rightHand.rotation.set(0.05, -0.18, 0);
+    }
+  };
+
+  return {
+    group,
+    leftHand,
+    rightHand,
+    extinguisherTip: extinguisher.nozzleTip,
+    hoseTip: hoseBranch.nozzleTip,
+    hoseTail: hoseBranch.hoseTail,
+    update,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+export interface VrHandToolRig {
+  leftGroup: THREE.Group;
+  rightGroup: THREE.Group;
+  extinguisherTip: THREE.Object3D;
+  hoseTip: THREE.Object3D;
+  hoseTail: THREE.Object3D;
+  update: (tool: HeldToolId, doseMicroSvH: number, zone: string) => void;
+  dispose: () => void;
+}
+
+/**
+ * Procedural VR controller grips + attached Dosimeter (left hand) and Extinguisher/Hose (right hand).
+ */
+export function createVrHandToolRig(unitScale: number): VrHandToolRig {
+  const s = unitScale;
+  const disposables: { dispose: () => void }[] = [];
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const rayMat = trackMat(
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 }),
+  );
+  const rayGeo = trackGeom(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -10 * s),
+    ]),
+  );
+
+  const leftGroup = new THREE.Group();
+  const dosimeter = buildDosimeterMesh(s, disposables);
+  dosimeter.group.position.set(0, 0.02 * s, -0.04 * s);
+  leftGroup.add(dosimeter.group);
+  leftGroup.add(new THREE.Line(rayGeo, rayMat));
+
+  const rightGroup = new THREE.Group();
+  const extinguisher = buildExtinguisherMesh(s, disposables);
+  extinguisher.group.position.set(0, -0.04 * s, -0.05 * s);
+  rightGroup.add(extinguisher.group);
+
+  const hoseBranch = buildHoseBranchpipeMesh(s, disposables);
+  hoseBranch.group.position.set(0, 0, -0.06 * s);
+  rightGroup.add(hoseBranch.group);
+
+  const probe = new THREE.Mesh(
+    trackGeom(new THREE.CylinderGeometry(0.012 * s, 0.012 * s, 0.28 * s, 8)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })),
+  );
+  probe.rotation.x = Math.PI / 2;
+  probe.position.set(0, 0, -0.15 * s);
+  rightGroup.add(probe);
+  rightGroup.add(new THREE.Line(rayGeo, rayMat));
+
+  const update = (tool: HeldToolId, doseMicroSvH: number, zone: string) => {
+    dosimeter.updateDisplay(doseMicroSvH, zone);
+    extinguisher.group.visible = tool === "extinguisher";
+    hoseBranch.group.visible = tool === "hose";
+    probe.visible = tool === "dosimeter";
+  };
+
+  return {
+    leftGroup,
+    rightGroup,
+    extinguisherTip: extinguisher.nozzleTip,
+    hoseTip: hoseBranch.nozzleTip,
+    hoseTail: hoseBranch.hoseTail,
+    update,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+export interface DynamicFireHoseRig {
+  mesh: THREE.Mesh;
+  update: (
+    active: boolean,
+    startWorld: THREE.Vector3,
+    endWorld: THREE.Vector3,
+    groundY: number,
+  ) => void;
+  dispose: () => void;
+}
+
+/**
+ * Zero-GC dynamic cylindrical fire hose mesh spanning from the AC-40 rear pump socket
+ * along a catenary curve on the pavement straight into the responder's right hand branchpipe.
+ */
+export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig {
+  const s = unitScale;
+  const SEGMENTS = 24;
+  const RADIAL = 8;
+  const HOSE_RADIUS = 0.048 * s;
+
+  const vertCount = (SEGMENTS + 1) * RADIAL;
+  const positions = new Float32Array(vertCount * 3);
+  const indices: number[] = [];
+
+  for (let i = 0; i < SEGMENTS; i++) {
+    for (let j = 0; j < RADIAL; j++) {
+      const nextJ = (j + 1) % RADIAL;
+      const a = i * RADIAL + j;
+      const b = (i + 1) * RADIAL + j;
+      const c = (i + 1) * RADIAL + nextJ;
+      const d = i * RADIAL + nextJ;
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xe11d48,
+    roughness: 0.55,
+    metalness: 0.15,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.castShadow = true;
+
+  // Scratch vectors (zero GC)
+  const centerPts: THREE.Vector3[] = Array.from(
+    { length: SEGMENTS + 1 },
+    () => new THREE.Vector3(),
+  );
+  const _tangent = new THREE.Vector3();
+  const _side = new THREE.Vector3();
+  const _up = new THREE.Vector3();
+  const _worldUp = new THREE.Vector3(0, 1, 0);
+
+  const update = (
+    active: boolean,
+    startWorld: THREE.Vector3,
+    endWorld: THREE.Vector3,
+    groundY: number,
+  ) => {
+    mesh.visible = active;
+    if (!active) return;
+
+    const totalDist = startWorld.distanceTo(endWorld);
+    const sagAmount = Math.min(1.4 * s, totalDist * 0.25);
+
+    for (let i = 0; i <= SEGMENTS; i++) {
+      const t = i / SEGMENTS;
+      const pt = centerPts[i]!;
+      pt.lerpVectors(startWorld, endWorld, t);
+      // Natural gravity catenary drape resting smoothly on the pavement
+      const sag = Math.sin(t * Math.PI) * sagAmount;
+      pt.y = Math.max(groundY + HOSE_RADIUS * 1.15, pt.y - sag);
+    }
+
+    const posAttr = geo.getAttribute("position") as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+
+    for (let i = 0; i <= SEGMENTS; i++) {
+      const pt = centerPts[i]!;
+      const prev = centerPts[Math.max(0, i - 1)]!;
+      const next = centerPts[Math.min(SEGMENTS, i + 1)]!;
+      _tangent.subVectors(next, prev).normalize();
+      if (_tangent.lengthSq() < 1e-6) _tangent.set(0, 0, 1);
+
+      _side.crossVectors(_tangent, _worldUp);
+      if (_side.lengthSq() < 1e-6) _side.set(1, 0, 0);
+      _side.normalize();
+      _up.crossVectors(_side, _tangent).normalize();
+
+      for (let j = 0; j < RADIAL; j++) {
+        const angle = (j / RADIAL) * Math.PI * 2;
+        const cosA = Math.cos(angle) * HOSE_RADIUS;
+        const sinA = Math.sin(angle) * HOSE_RADIUS;
+        const idx = (i * RADIAL + j) * 3;
+        arr[idx] = pt.x + _side.x * cosA + _up.x * sinA;
+        arr[idx + 1] = pt.y + _side.y * cosA + _up.y * sinA;
+        arr[idx + 2] = pt.z + _side.z * cosA + _up.z * sinA;
+      }
+    }
+
+    posAttr.needsUpdate = true;
+    geo.computeVertexNormals();
+  };
+
+  return {
+    mesh,
+    update,
+    dispose: () => {
+      geo.dispose();
+      mat.dispose();
     },
   };
 }
@@ -253,11 +1004,13 @@ export interface HumanFigureRig {
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
   extinguisherTip: THREE.Object3D | null;
+  hoseTail: THREE.Object3D | null;
   dispose: () => void;
 }
 
 /**
  * Articulated human figure (1.75 m tall scaled strictly to unitScale, bottom-center pivoted).
+ * Player figure carries a yellow Dosimeter in left hand and Extinguisher / Nozzle in right hand.
  */
 export function createHumanFigureRig(
   unitScale: number,
@@ -305,7 +1058,7 @@ export function createHumanFigureRig(
     }),
   );
 
-  // Legs (0.0m -> 0.85m)
+  // Legs
   const legGeo = trackGeom(new THREE.BoxGeometry(0.16 * s, 0.82 * s, 0.18 * s));
   const leftLegPivot = new THREE.Group();
   leftLegPivot.position.set(-0.11 * s, 0.85 * s, 0);
@@ -323,7 +1076,7 @@ export function createHumanFigureRig(
   rightLegPivot.add(rightLeg);
   group.add(rightLegPivot);
 
-  // Torso (0.85m -> 1.44m)
+  // Torso
   const torso = new THREE.Mesh(
     trackGeom(new THREE.BoxGeometry(0.42 * s, 0.58 * s, 0.24 * s)),
     suitMat,
@@ -339,7 +1092,7 @@ export function createHumanFigureRig(
   vest.position.set(0, 1.18 * s, 0);
   group.add(vest);
 
-  // Head + Helmet (1.46m -> 1.75m)
+  // Head + Helmet
   const head = new THREE.Mesh(trackGeom(new THREE.SphereGeometry(0.13 * s, 10, 10)), skinMat);
   head.position.set(0, 1.57 * s, 0);
   group.add(head);
@@ -369,7 +1122,18 @@ export function createHumanFigureRig(
   group.add(rightArmPivot);
 
   let extinguisherTip: THREE.Object3D | null = null;
+  let hoseTail: THREE.Object3D | null = null;
   if (variant === "player") {
+    // Yellow Dosimeter on left arm
+    const dosMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 }));
+    const dos = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(0.1 * s, 0.06 * s, 0.18 * s)),
+      dosMat,
+    );
+    dos.position.set(0, -0.45 * s, 0.14 * s);
+    leftArmPivot.add(dos);
+
+    // Red Extinguisher / Nozzle on right arm
     const canMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 }));
     const extCan = new THREE.Mesh(
       trackGeom(new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 0.42 * s, 10)),
@@ -382,6 +1146,10 @@ export function createHumanFigureRig(
     extinguisherTip = new THREE.Object3D();
     extinguisherTip.position.set(0.04 * s, -0.28 * s, 0.45 * s);
     rightArmPivot.add(extinguisherTip);
+
+    hoseTail = new THREE.Object3D();
+    hoseTail.position.set(0.04 * s, -0.42 * s, 0.02 * s);
+    rightArmPivot.add(hoseTail);
   }
 
   return {
@@ -391,6 +1159,7 @@ export function createHumanFigureRig(
     leftArmPivot,
     rightArmPivot,
     extinguisherTip,
+    hoseTail,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },
@@ -483,91 +1252,151 @@ export interface FireSmokeRig {
 }
 
 /**
- * Volumetric flame + wind-drifted smoke/aerosol plume scaled strictly to unitScale,
- * supporting distinct visual physics for all 4 scenarios:
- * - continuous: steady fire + long wind-drifted plume
- * - puff: cyclic expanding aerosol puffs detaching downwind
- * - acute: intense rapid flames + heavy dark smoke + warning light
- * - chronic: persistent low smoldering mist/haze
+ * High-contrast volumetric flame + dense black smoke plume scaled strictly to unitScale (Screenshot 2 style).
+ * Distinct visual physics for all 4 scenarios:
+ * - continuous: steady bright fire core + tall dense black wind-drifted smoke plume
+ * - puff: explosive initial burst flash + expanding shockwave ring + rising detaching puff cloud
+ * - acute: intense towering flames + thick billowing charcoal-black smoke plumes
+ * - chronic: persistent smoldering glow + wide lingering low haze
  */
 export function createFireSmokeRig(
   unitScale: number,
   radiusMeters: number,
-  behavior: "continuous" | "puff" | "acute" | "chronic" = "continuous",
+  behavior: PlumeVisualBehavior = "continuous",
 ): FireSmokeRig {
   const s = unitScale;
-  const r = Math.max(2, radiusMeters) * s;
+  const r = Math.max(2.5, radiusMeters) * s;
   const group = new THREE.Group();
-  const tex = getSoftParticleTexture();
+  const flameTex = getFlameParticleTexture();
+  const smokeTex = getSmokeParticleTexture();
 
-  const FLAME_COUNT = behavior === "chronic" ? 18 : 36;
-  const SMOKE_COUNT = behavior === "puff" ? 72 : 60;
+  const FLAME_COUNT =
+    behavior === "acute" ? 84 : behavior === "continuous" ? 64 : behavior === "puff" ? 56 : 32;
+  const SMOKE_COUNT =
+    behavior === "acute" ? 115 : behavior === "puff" ? 100 : behavior === "continuous" ? 95 : 85;
 
+  // --- 1. Luminous Base Ember Pool ---
+  const baseGlowGeo = new THREE.CircleGeometry(r * 1.15, 24);
+  const baseGlowMat = new THREE.MeshBasicMaterial({
+    map: flameTex,
+    color: behavior === "acute" ? 0xff7700 : 0xff9a1f,
+    transparent: true,
+    opacity: behavior === "chronic" ? 0.35 : 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const baseGlow = new THREE.Mesh(baseGlowGeo, baseGlowMat);
+  baseGlow.rotation.x = -Math.PI / 2;
+  baseGlow.position.y = 0.18 * s;
+  group.add(baseGlow);
+
+  // --- 2. Optional Puff Blast Flash Sphere & Shockwave Ring (for "puff" scenario) ---
+  let flashMesh: THREE.Mesh | null = null;
+  let flashMat: THREE.MeshBasicMaterial | null = null;
+  let shockRing: THREE.Mesh | null = null;
+  let shockMat: THREE.MeshBasicMaterial | null = null;
+  const puffDisposables: { dispose: () => void }[] = [];
+
+  if (behavior === "puff") {
+    const flashGeo = new THREE.SphereGeometry(r * 0.9, 16, 12);
+    flashMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    flashMesh = new THREE.Mesh(flashGeo, flashMat);
+    flashMesh.position.y = 2.8 * s;
+    group.add(flashMesh);
+
+    const ringGeo = new THREE.RingGeometry(r * 0.65, r * 1.15, 32);
+    shockMat = new THREE.MeshBasicMaterial({
+      color: 0xfb923c,
+      transparent: true,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    shockRing = new THREE.Mesh(ringGeo, shockMat);
+    shockRing.rotation.x = -Math.PI / 2;
+    shockRing.position.y = 0.35 * s;
+    group.add(shockRing);
+
+    puffDisposables.push(flashGeo, flashMat, ringGeo, shockMat);
+  }
+
+  // --- 3. Dense Black/Charcoal Smoke Plume (Rendered behind additive flame, or lower renderOrder) ---
+  const smokePos = new Float32Array(SMOKE_COUNT * 3);
+  const smokeCol = new Float32Array(SMOKE_COUNT * 3);
+  const smokeLife = new Float32Array(SMOKE_COUNT);
+  for (let i = 0; i < SMOKE_COUNT; i++) {
+    smokeLife[i] = i / SMOKE_COUNT;
+  }
+
+  const smokeGeo = new THREE.BufferGeometry();
+  smokeGeo.setAttribute("position", new THREE.BufferAttribute(smokePos, 3));
+  smokeGeo.setAttribute("color", new THREE.BufferAttribute(smokeCol, 3));
+
+  const smokeSize =
+    behavior === "acute"
+      ? 18.5 * s
+      : behavior === "puff"
+        ? 19.5 * s
+        : behavior === "continuous"
+          ? 16.5 * s
+          : 15.0 * s;
+
+  const smokeMat = new THREE.PointsMaterial({
+    map: smokeTex,
+    vertexColors: true,
+    size: smokeSize,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: behavior === "chronic" ? 0.68 : 0.86,
+    depthWrite: false,
+  });
+  const smokePoints = new THREE.Points(smokeGeo, smokeMat);
+  smokePoints.frustumCulled = false;
+  smokePoints.renderOrder = 2;
+  group.add(smokePoints);
+
+  // --- 4. Bright Volumetric Flame Core (White-Yellow -> Orange -> Deep Red) ---
   const flamePos = new Float32Array(FLAME_COUNT * 3);
+  const flameCol = new Float32Array(FLAME_COUNT * 3);
   const flameSeeds = new Float32Array(FLAME_COUNT * 3);
   for (let i = 0; i < FLAME_COUNT; i++) {
-    const angle = (i / FLAME_COUNT) * Math.PI * 2 + (i % 3) * 0.4;
-    const dist = (((i * 37) % 100) / 100) * r * 0.8;
-    flamePos[i * 3] = Math.cos(angle) * dist;
-    flamePos[i * 3 + 1] = (((i * 19) % 100) / 100) * 4.5 * s;
-    flamePos[i * 3 + 2] = Math.sin(angle) * dist;
-
+    const angle = (i / FLAME_COUNT) * Math.PI * 2 + (i % 5) * 0.37;
+    const dist = Math.pow(((i * 37) % 100) / 100, 0.7) * r * 0.82;
     flameSeeds[i * 3] = angle;
-    flameSeeds[i * 3 + 1] = (behavior === "acute" ? 0.65 : 0.4) + ((i * 23) % 60) / 100;
+    flameSeeds[i * 3 + 1] = (behavior === "acute" ? 0.85 : 0.55) + ((i * 23) % 60) / 100;
     flameSeeds[i * 3 + 2] = dist;
   }
 
   const flameGeo = new THREE.BufferGeometry();
   flameGeo.setAttribute("position", new THREE.BufferAttribute(flamePos, 3));
+  flameGeo.setAttribute("color", new THREE.BufferAttribute(flameCol, 3));
+
   const flameMat = new THREE.PointsMaterial({
-    map: tex,
-    color: behavior === "acute" ? 0xff4500 : behavior === "chronic" ? 0xf59e0b : 0xff6b1a,
-    size: (behavior === "acute" ? 5.6 : behavior === "chronic" ? 2.6 : 4.6) * s,
+    map: flameTex,
+    vertexColors: true,
+    size: (behavior === "acute" ? 11.5 : behavior === "chronic" ? 5.2 : 9.2) * s,
     sizeAttenuation: true,
     transparent: true,
-    opacity: behavior === "chronic" ? 0.48 : 0.9,
+    opacity: behavior === "chronic" ? 0.58 : 0.96,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
   const flamePoints = new THREE.Points(flameGeo, flameMat);
   flamePoints.frustumCulled = false;
+  flamePoints.renderOrder = 3;
   group.add(flamePoints);
 
-  const smokePos = new Float32Array(SMOKE_COUNT * 3);
-  const smokeLife = new Float32Array(SMOKE_COUNT);
-  for (let i = 0; i < SMOKE_COUNT; i++) {
-    smokeLife[i] = i / SMOKE_COUNT;
-    smokePos[i * 3] = 0;
-    smokePos[i * 3 + 1] = smokeLife[i]! * 24 * s;
-    smokePos[i * 3 + 2] = 0;
-  }
-
-  const smokeGeo = new THREE.BufferGeometry();
-  smokeGeo.setAttribute("position", new THREE.BufferAttribute(smokePos, 3));
-  const smokeColor =
-    behavior === "puff"
-      ? 0xfacc15
-      : behavior === "acute"
-        ? 0x1e293b
-        : behavior === "chronic"
-          ? 0x64748b
-          : 0x334155;
-  const smokeMat = new THREE.PointsMaterial({
-    map: tex,
-    color: smokeColor,
-    size: (behavior === "puff" ? 11.5 : behavior === "acute" ? 10.5 : 9.2) * s,
-    sizeAttenuation: true,
-    transparent: true,
-    opacity: behavior === "puff" ? 0.56 : 0.62,
-    depthWrite: false,
-  });
-  const smokePoints = new THREE.Points(smokeGeo, smokeMat);
-  smokePoints.frustumCulled = false;
-  group.add(smokePoints);
-
-  const glowColor = behavior === "puff" ? 0xf59e0b : 0xff5a1f;
-  const glowLight = new THREE.PointLight(glowColor, 2.2, 46 * s, 1.5);
-  glowLight.position.set(0, 2.8 * s, 0);
+  const glowColor = behavior === "puff" ? 0xfde047 : 0xff6b1a;
+  const glowLight = new THREE.PointLight(glowColor, 3.2, 65 * s, 1.4);
+  glowLight.position.set(0, 4.5 * s, 0);
   group.add(glowLight);
 
   const update = (
@@ -579,89 +1408,188 @@ export function createFireSmokeRig(
   ) => {
     const clamped = Math.max(0, Math.min(1, intensity));
     flamePoints.visible = clamped > 0.02;
+    baseGlow.visible = clamped > 0.03;
+
     const pulse =
-      behavior === "acute" ? Math.sin(elapsed * 18) * 0.8 : Math.sin(elapsed * 12) * 0.4;
-    glowLight.intensity = clamped * ((behavior === "acute" ? 3.1 : 2.0) + pulse);
-    flameMat.opacity = clamped * (behavior === "chronic" ? 0.45 : 0.92);
-    flameMat.size = ((behavior === "acute" ? 3.2 : 2.2) + clamped * 3.0) * s;
+      behavior === "acute" ? Math.sin(elapsed * 18) * 1.1 : Math.sin(elapsed * 12) * 0.5;
+    glowLight.intensity = clamped * ((behavior === "acute" ? 4.8 : 3.2) + pulse);
+    baseGlowMat.opacity = clamped * (behavior === "chronic" ? 0.32 : 0.78);
 
-    // Extinguished fire turns briefly into light steam before vanishing
-    smokeMat.color.setHex(clamped > 0.05 ? smokeColor : 0xcbd5e1);
-    smokeMat.opacity =
-      clamped > 0.05
-        ? behavior === "chronic"
-          ? 0.28 + clamped * 0.25
-          : 0.25 + clamped * 0.45
-        : 0.14;
-    smokePoints.visible = true;
+    const flameHeightMeters =
+      behavior === "acute"
+        ? 18.0
+        : behavior === "puff"
+          ? 14.0
+          : behavior === "continuous"
+            ? 12.5
+            : 4.8;
 
+    flameMat.opacity = clamped * (behavior === "chronic" ? 0.55 : 0.96);
+    flameMat.size =
+      ((behavior === "acute" ? 6.5 : behavior === "chronic" ? 3.0 : 5.2) + clamped * 5.8) * s;
+
+    // Update flame particle positions & yellow-white -> orange -> crimson gradient
     const fArr = (flameGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+    const fCol = (flameGeo.getAttribute("color") as THREE.BufferAttribute).array as Float32Array;
     if (flamePoints.visible) {
       for (let i = 0; i < FLAME_COUNT; i++) {
         const seedA = flameSeeds[i * 3]!;
         const speed = flameSeeds[i * 3 + 1]!;
-        const radDist = flameSeeds[i * 3 + 2]! * (0.4 + 0.6 * clamped);
-        const hPhase = (elapsed * speed * 1.4 + i * 0.17) % 1;
-        fArr[i * 3] = Math.cos(seedA + elapsed * 1.2) * radDist * (1 - hPhase * 0.55);
-        fArr[i * 3 + 1] =
-          (0.4 + hPhase * ((behavior === "chronic" ? 2.4 : 5.4) * clamped + 0.8)) * s;
-        fArr[i * 3 + 2] = Math.sin(seedA + elapsed * 1.2) * radDist * (1 - hPhase * 0.55);
+        const radDist = flameSeeds[i * 3 + 2]! * (0.38 + 0.62 * clamped);
+        const hPhase = (elapsed * speed * 1.55 + i * 0.13) % 1;
+
+        const swirl = seedA + elapsed * 1.4 + hPhase * 1.8;
+        const taper = 1 - hPhase * 0.62;
+        fArr[i * 3] = Math.cos(swirl) * radDist * taper;
+        fArr[i * 3 + 1] = (0.5 + hPhase * (flameHeightMeters * clamped + 1.2)) * s;
+        fArr[i * 3 + 2] = Math.sin(swirl) * radDist * taper;
+
+        // Color ramp: hot white-yellow core at bottom -> vivid orange -> dark red tip
+        if (hPhase < 0.32) {
+          fCol[i * 3] = 1.0;
+          fCol[i * 3 + 1] = 0.96 - hPhase * 0.4;
+          fCol[i * 3 + 2] = 0.72 - hPhase * 1.5;
+        } else if (hPhase < 0.7) {
+          const t = (hPhase - 0.32) / 0.38;
+          fCol[i * 3] = 1.0;
+          fCol[i * 3 + 1] = 0.82 - t * 0.46;
+          fCol[i * 3 + 2] = 0.24 - t * 0.2;
+        } else {
+          const t = (hPhase - 0.7) / 0.3;
+          fCol[i * 3] = 0.95 - t * 0.35;
+          fCol[i * 3 + 1] = 0.36 - t * 0.26;
+          fCol[i * 3 + 2] = 0.04;
+        }
       }
       flameGeo.getAttribute("position").needsUpdate = true;
+      flameGeo.getAttribute("color").needsUpdate = true;
     }
 
+    // Smoke plume physics (dense black smoke rising & drifting with wind)
     const windRad = (windDirDeg * Math.PI) / 180;
-    const effectiveWind = Math.max(1.5, Math.min(windSpeedMs, 15));
+    const effectiveWind = Math.max(1.8, Math.min(windSpeedMs, 15));
     const windDriftX = Math.sin(windRad) * effectiveWind * s;
     const windDriftZ = -Math.cos(windRad) * effectiveWind * s;
+
     const sArr = (smokeGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+    const sCol = (smokeGeo.getAttribute("color") as THREE.BufferAttribute).array as Float32Array;
 
     if (behavior === "puff") {
-      // Discrete puff cycle every 6 seconds: cloud detaches, travels downwind, and expands
-      const cycle = (elapsed % 6.0) / 6.0;
-      const puffDistFactor = cycle * 7.5;
-      const puffRadius = (2.2 + cycle * 9.5) * s;
+      // Initial explosive pulse + 6.5s repeating puff cloud detaching downwind
+      const cycle = (elapsed % 6.5) / 6.5;
+      const burstFlash = Math.max(0, 1 - cycle / 0.22);
+
+      if (flashMesh && flashMat) {
+        flashMesh.visible = clamped > 0.05 && burstFlash > 0.02;
+        const flashScale = 1 + (1 - burstFlash) * 2.8;
+        flashMesh.scale.setScalar(flashScale);
+        flashMat.opacity = burstFlash * 0.95 * clamped;
+      }
+      if (shockRing && shockMat) {
+        const ringPhase = Math.min(1, cycle / 0.4);
+        shockRing.visible = clamped > 0.05 && ringPhase < 0.98;
+        shockRing.scale.setScalar(1 + ringPhase * 6.5);
+        shockMat.opacity = (1 - ringPhase) * 0.72 * clamped;
+      }
+
+      glowLight.intensity = clamped * (2.5 + burstFlash * 10.0);
+
+      const puffDistFactor = Math.pow(cycle, 0.85) * 9.5;
+      const puffRadius = (4.5 + cycle * 15.0) * s;
       const puffCenterX = windDriftX * puffDistFactor;
-      const puffCenterY = (4.5 + cycle * 18.0) * s;
+      const puffCenterY = (6.0 + Math.pow(cycle, 0.72) * 38.0) * s;
       const puffCenterZ = windDriftZ * puffDistFactor;
-      smokeMat.opacity = clamped > 0.05 ? Math.sin(cycle * Math.PI) * 0.68 : 0.15;
+
+      smokeMat.opacity =
+        clamped > 0.05 ? Math.sin(Math.min(1, cycle * 1.15) * Math.PI) * 0.88 : 0.16;
 
       for (let i = 0; i < SMOKE_COUNT; i++) {
-        const phi = i * 2.39996;
+        const phi = i * 2.39996 + elapsed * 0.35;
         const cosTheta = 1 - ((i + 0.5) / SMOKE_COUNT) * 2;
         const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
-        const shell = 0.45 + 0.55 * (((i * 17) % 100) / 100);
+        const shell = 0.4 + 0.6 * (((i * 17) % 100) / 100);
+
         sArr[i * 3] = puffCenterX + Math.cos(phi) * sinTheta * puffRadius * shell;
-        sArr[i * 3 + 1] = Math.max(1.2 * s, puffCenterY + cosTheta * puffRadius * 0.65 * shell);
+        sArr[i * 3 + 1] = Math.max(2.0 * s, puffCenterY + cosTheta * puffRadius * 0.72 * shell);
         sArr[i * 3 + 2] = puffCenterZ + Math.sin(phi) * sinTheta * puffRadius * shell;
+
+        // Fiery-orange inner core early in puff -> dense charcoal soot as it expands
+        const soot = Math.min(1, cycle * 2.4);
+        const shade = (1 - soot) * 0.55 + 0.08;
+        sCol[i * 3] = clamped > 0.05 ? shade + (1 - soot) * 0.35 : 0.78;
+        sCol[i * 3 + 1] = clamped > 0.05 ? shade * 0.65 + (1 - soot) * 0.1 : 0.82;
+        sCol[i * 3 + 2] = clamped > 0.05 ? shade * 0.45 : 0.88;
       }
     } else {
-      const rate = behavior === "acute" ? 0.3 : behavior === "chronic" ? 0.14 : 0.22;
-      const driftSpan = behavior === "continuous" ? 6.2 : behavior === "chronic" ? 3.5 : 4.2;
+      const rate = behavior === "acute" ? 0.32 : behavior === "chronic" ? 0.15 : 0.24;
+      const driftSpan = behavior === "continuous" ? 8.8 : behavior === "chronic" ? 4.8 : 6.2;
+      const riseMeters = behavior === "acute" ? 56.0 : behavior === "continuous" ? 44.0 : 18.0;
+
+      smokeMat.opacity =
+        clamped > 0.05
+          ? behavior === "chronic"
+            ? 0.52 + clamped * 0.25
+            : 0.45 + clamped * 0.45
+          : 0.14;
+
       for (let i = 0; i < SMOKE_COUNT; i++) {
         let life = smokeLife[i]! + dt * rate;
         if (life >= 1) {
           life -= 1;
         }
         smokeLife[i] = life;
-        const spread = (0.6 + life * (behavior === "chronic" ? 6.2 : 4.5)) * r;
-        const swirlAngle = i * 1.7 + elapsed * 0.7;
-        sArr[i * 3] = windDriftX * life * driftSpan + Math.cos(swirlAngle) * spread;
-        sArr[i * 3 + 1] = (1.8 + life * ((behavior === "chronic" ? 8 : 16) + clamped * 16)) * s;
-        sArr[i * 3 + 2] = windDriftZ * life * driftSpan + Math.sin(swirlAngle) * spread;
+
+        const spread = (0.55 + Math.pow(life, 0.8) * (behavior === "chronic" ? 4.2 : 2.8)) * r;
+        const swirlAngle = i * 1.9 + elapsed * 0.85 + life * 2.5;
+        const windPull = Math.pow(life, 1.15) * driftSpan;
+
+        sArr[i * 3] = windDriftX * windPull + Math.cos(swirlAngle) * spread;
+        sArr[i * 3 + 1] = (2.5 + Math.pow(life, 0.85) * (riseMeters * (0.45 + 0.55 * clamped))) * s;
+        sArr[i * 3 + 2] = windDriftZ * windPull + Math.sin(swirlAngle) * spread;
+
+        if (clamped <= 0.05) {
+          // Extinguishing steam
+          sCol[i * 3] = 0.82;
+          sCol[i * 3 + 1] = 0.86;
+          sCol[i * 3 + 2] = 0.92;
+        } else if (behavior === "chronic") {
+          // Lingering brownish-gray smoke haze
+          const v = 0.22 + life * 0.2;
+          sCol[i * 3] = v + 0.05;
+          sCol[i * 3 + 1] = v + 0.02;
+          sCol[i * 3 + 2] = v;
+        } else {
+          // Screenshot 2 contrast: hot orange soot glow at base -> thick jet-black smoke -> dark gray tail
+          if (life < 0.14) {
+            const k = life / 0.14;
+            sCol[i * 3] = 0.45 * (1 - k) + 0.07 * k;
+            sCol[i * 3 + 1] = 0.18 * (1 - k) + 0.06 * k;
+            sCol[i * 3 + 2] = 0.05;
+          } else {
+            const v = 0.06 + (life - 0.14) * 0.14;
+            sCol[i * 3] = v;
+            sCol[i * 3 + 1] = v;
+            sCol[i * 3 + 2] = v + 0.015;
+          }
+        }
       }
     }
+
     smokeGeo.getAttribute("position").needsUpdate = true;
+    smokeGeo.getAttribute("color").needsUpdate = true;
   };
 
   return {
     group,
     update,
     dispose: () => {
+      baseGlowGeo.dispose();
+      baseGlowMat.dispose();
       flameGeo.dispose();
       flameMat.dispose();
       smokeGeo.dispose();
       smokeMat.dispose();
+      for (const d of puffDisposables) d.dispose();
     },
   };
 }
@@ -673,7 +1601,7 @@ export interface ContaminationZoneOverlayRig {
 
 /**
  * Translucent ground deposition contour rings strictly scaled by unitScale
- * for the Long-Term Chronic scenario (and subtle zone cues).
+ * for the Long-Term Chronic scenario.
  */
 export function createContaminationZoneOverlay(
   unitScale: number,
@@ -751,22 +1679,25 @@ export interface WaterJetRig {
 }
 
 /**
- * Parabolic water/foam stream for both the Fire Truck roof monitor and Player extinguisher.
+ * Parabolic water/foam stream for Fire Truck roof monitor, Fire Hose branchpipe, and Extinguisher.
  */
-export function createWaterJetRig(unitScale: number, isFoam = false): WaterJetRig {
+export function createWaterJetRig(
+  unitScale: number,
+  variant: "monitor" | "foam" | "hose" = "monitor",
+): WaterJetRig {
   const s = unitScale;
-  const COUNT = 44;
+  const COUNT = variant === "foam" ? 44 : 64;
   const positions = new Float32Array(COUNT * 3);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
 
   const mat = new THREE.PointsMaterial({
-    map: getSoftParticleTexture(),
-    color: isFoam ? 0xe0f2fe : 0x38bdf8,
-    size: (isFoam ? 1.2 : 1.7) * s,
+    map: getWaterParticleTexture(),
+    color: variant === "foam" ? 0xe0f2fe : variant === "hose" ? 0x7dd3fc : 0x38bdf8,
+    size: (variant === "foam" ? 1.1 : variant === "hose" ? 1.45 : 1.85) * s,
     sizeAttenuation: true,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
     depthWrite: false,
   });
 
@@ -786,13 +1717,14 @@ export function createWaterJetRig(unitScale: number, isFoam = false): WaterJetRi
 
     const arr = (geo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
     const rangeUnits = rangeMeters * s;
-    const dropUnits = (isFoam ? 0.9 : 2.2) * s;
+    const dropUnits = (variant === "foam" ? 0.8 : variant === "hose" ? 1.8 : 2.3) * s;
 
     for (let i = 0; i < COUNT; i++) {
-      const t = (i / COUNT + ((elapsed * 3.8) % 1)) % 1;
+      const t = (i / COUNT + ((elapsed * 4.2) % 1)) % 1;
       const dist = t * rangeUnits;
-      const arcLift = Math.sin(t * Math.PI) * 1.4 * s - t * t * dropUnits;
-      const jitter = (Math.sin(i * 12.7 + elapsed * 25) * 0.25 + 0.05) * t * s;
+      const arcLift =
+        Math.sin(t * Math.PI) * (variant === "foam" ? 0.65 : 1.65) * s - t * t * dropUnits;
+      const jitter = (Math.sin(i * 12.7 + elapsed * 25) * 0.22 + 0.04) * t * s;
 
       arr[i * 3] = origin.x + direction.x * dist + jitter;
       arr[i * 3 + 1] = origin.y + direction.y * dist + arcLift;
