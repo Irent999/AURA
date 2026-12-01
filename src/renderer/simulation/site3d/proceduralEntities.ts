@@ -1742,3 +1742,166 @@ export function createWaterJetRig(
     },
   };
 }
+
+export interface ReactorExplosionRig {
+  group: THREE.Group;
+  update: (intensity: number, elapsed: number) => void;
+  dispose: () => void;
+}
+
+/**
+ * Multi-part internal Reactor Core Explosion effect positioned inside the Reactor Building (CAD 017/124).
+ * Designed to be clearly visible from both sides simultaneously during Two-Part Split Section or Whole-Site Section.
+ */
+export function createReactorExplosionRig(
+  unitScale: number,
+  radiusMeters: number,
+): ReactorExplosionRig {
+  const s = unitScale;
+  const r = Math.max(4, radiusMeters) * s;
+  const group = new THREE.Group();
+  group.name = "Reactor_Core_Explosion";
+
+  const disposables: { dispose: () => void }[] = [];
+  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+
+  const coreMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xfff7ed,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const coreMesh = new THREE.Mesh(trackGeom(new THREE.SphereGeometry(r * 0.48, 20, 16)), coreMat);
+  coreMesh.renderOrder = 4;
+  group.add(coreMesh);
+
+  const plasmaMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xff6b00,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const plasmaMesh = new THREE.Mesh(
+    trackGeom(new THREE.SphereGeometry(r * 0.92, 20, 16)),
+    plasmaMat,
+  );
+  plasmaMesh.renderOrder = 4;
+  group.add(plasmaMesh);
+
+  const ringMatH = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const shockRingH = new THREE.Mesh(
+    trackGeom(new THREE.RingGeometry(r * 0.65, r * 1.15, 36)),
+    ringMatH,
+  );
+  shockRingH.rotation.x = -Math.PI / 2;
+  shockRingH.renderOrder = 4;
+  group.add(shockRingH);
+
+  const ringMatV = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const shockRingV = new THREE.Mesh(
+    trackGeom(new THREE.RingGeometry(r * 0.6, r * 1.05, 36)),
+    ringMatV,
+  );
+  shockRingV.renderOrder = 4;
+  group.add(shockRingV);
+
+  // Flying ruptured core sparks / debris particles
+  const SPARK_COUNT = 54;
+  const sparkPos = new Float32Array(SPARK_COUNT * 3);
+  const sparkGeo = trackGeom(new THREE.BufferGeometry());
+  sparkGeo.setAttribute("position", new THREE.BufferAttribute(sparkPos, 3));
+  const sparkMat = trackMat(
+    new THREE.PointsMaterial({
+      map: getFlameParticleTexture(),
+      color: 0xfacc15,
+      size: 4.4 * s,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const sparks = new THREE.Points(sparkGeo, sparkMat);
+  sparks.frustumCulled = false;
+  sparks.renderOrder = 5;
+  group.add(sparks);
+
+  const blastLight = new THREE.PointLight(0xff7b00, 6.0, 95 * s, 1.3);
+  group.add(blastLight);
+
+  const update = (intensity: number, elapsed: number) => {
+    const k = Math.max(0, Math.min(1, intensity));
+    group.visible = k > 0.02;
+    if (!group.visible) return;
+
+    const cycle = (elapsed * 0.55) % 1;
+    const pulse = 0.85 + 0.35 * Math.sin(elapsed * 14);
+
+    coreMesh.scale.setScalar((0.75 + 0.45 * Math.sin(elapsed * 10)) * (0.4 + 0.6 * k));
+    coreMat.opacity = 0.75 * k;
+
+    plasmaMesh.scale.setScalar((0.8 + cycle * 1.35) * (0.45 + 0.55 * k));
+    plasmaMat.opacity = (1 - cycle * 0.65) * 0.72 * k;
+
+    shockRingH.scale.setScalar(0.6 + cycle * 3.1);
+    ringMatH.opacity = (1 - cycle) * 0.85 * k;
+
+    shockRingV.scale.setScalar(0.6 + ((cycle + 0.5) % 1) * 2.6);
+    shockRingV.rotation.y = elapsed * 0.9;
+    ringMatV.opacity = (1 - ((cycle + 0.5) % 1)) * 0.65 * k;
+
+    blastLight.intensity = k * 7.5 * pulse;
+
+    const arr = (sparkGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+    for (let i = 0; i < SPARK_COUNT; i++) {
+      const t = (cycle + i / SPARK_COUNT) % 1;
+      const theta = i * 2.39996;
+      const phi = (((i * 31) % 100) / 100) * Math.PI * 0.65;
+      const dist = t * r * 3.2 * (0.5 + 0.5 * k);
+      arr[i * 3] = Math.sin(phi) * Math.cos(theta) * dist;
+      arr[i * 3 + 1] = Math.cos(phi) * dist * 1.35 - t * t * r * 0.6;
+      arr[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * dist;
+    }
+    sparkGeo.getAttribute("position").needsUpdate = true;
+  };
+
+  return {
+    group,
+    update,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}

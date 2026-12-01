@@ -1,6 +1,12 @@
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { RaycastTargets, SiteAnchors, SiteMetricsAnalysis, Vec3Tuple } from "./types";
+import type {
+  RaycastTargets,
+  SiteAnchors,
+  SiteBoundingBoxInfo,
+  SiteMetricsAnalysis,
+  Vec3Tuple,
+} from "./types";
 
 const ASSEMBLY_GLB_URL = "/assembly.glb";
 const ASSEMBLY_LFS_FALLBACK_URL =
@@ -12,6 +18,15 @@ let cachedGltf: GLTF | null = null;
 
 export function getCachedAssemblyGltf(): GLTF | null {
   return cachedGltf;
+}
+
+class LFS_POINTER_ERROR extends Error {
+  constructor(
+    public readonly url: string,
+    public readonly preview: string,
+  ) {
+    super(`Git LFS pointer at ${url}`);
+  }
 }
 
 async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
@@ -55,15 +70,6 @@ async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
     `[AURA-RAD] Некорректный заголовок файла "${url}" (Content-Type: ${contentType}, первые байты: ${preview.slice(0, 40)})`,
   );
   throw new Error(`Некорректный формат файла модели по пути ${url}`);
-}
-
-class LFS_POINTER_ERROR extends Error {
-  constructor(
-    public readonly url: string,
-    public readonly preview: string,
-  ) {
-    super(`Git LFS pointer at ${url}`);
-  }
 }
 
 /**
@@ -136,11 +142,37 @@ function isGroundPadName(name: string): boolean {
   );
 }
 
+function toBoundingBoxInfo(box: THREE.Box3): SiteBoundingBoxInfo {
+  const c = box.getCenter(new THREE.Vector3());
+  const sz = box.getSize(new THREE.Vector3());
+  return {
+    min: { x: box.min.x, y: box.min.y, z: box.min.z },
+    max: { x: box.max.x, y: box.max.y, z: box.max.z },
+    center: { x: c.x, y: c.y, z: c.z },
+    size: { x: sz.x, y: sz.y, z: sz.z },
+  };
+}
+
+function makeFallbackBox(
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): SiteBoundingBoxInfo {
+  return {
+    min: { x: cx - sx / 2, y: cy, z: cz - sz / 2 },
+    max: { x: cx + sx / 2, y: cy + sy, z: cz + sz / 2 },
+    center: { x: cx, y: cy + sy / 2, z: cz },
+    size: { x: sx, y: sy, z: sz },
+  };
+}
+
 /**
  * Inspects the loaded assembly.glb scenes to derive:
  * - exact unitScale (0.01 for 1:100 Blender Genplan, validated from Scene 2 scale [100,100,100])
- * - true NPP industrial site bounds & center (strictly excluding massive 360x360 studio backdrop and 156x150 horizon hills)
- * - key landmarks & obstacle-free staging points strictly inside the NPP site.
+ * - true NPP industrial site bounds & exact building bounding boxes for reactors, turbine halls, and vent stack.
  */
 export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
   const genplanScene = gltf.scenes[1] ?? gltf.scene;
@@ -173,11 +205,33 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
   let excludedBackdropCount = 0;
   let groundBaseY = 0.005;
 
+  const findUnionBox = (prefix: string): SiteBoundingBoxInfo | null => {
+    const unionBox = new THREE.Box3();
+    genplanScene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (
+        obj.name === prefix ||
+        obj.name.startsWith(`${prefix} `) ||
+        obj.name.startsWith(`${prefix}.`)
+      ) {
+        tempBox.setFromObject(obj);
+        if (!tempBox.isEmpty()) {
+          unionBox.union(tempBox);
+        }
+      }
+    });
+    return unionBox.isEmpty() ? null : toBoundingBoxInfo(unionBox);
+  };
+
   const findCenter = (prefix: string): Vec3Tuple | null => {
     let found: Vec3Tuple | null = null;
     genplanScene.traverse((obj) => {
       if (found) return;
-      if (obj.name === prefix || obj.name.startsWith(`${prefix}.`)) {
+      if (
+        obj.name === prefix ||
+        obj.name.startsWith(`${prefix} `) ||
+        obj.name.startsWith(`${prefix}.`)
+      ) {
         tempBox.setFromObject(obj);
         if (!tempBox.isEmpty()) {
           tempBox.getCenter(tempCenter);
@@ -200,13 +254,12 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
     if (tempBox.isEmpty()) return;
     tempBox.getSize(tempSize);
 
-    // Exclude any unlabeled wide terrain/studio mesh > 12 scene units (> 1.2 km)
     if (tempSize.x > 12 || tempSize.z > 12) {
       excludedBackdropCount++;
       return;
     }
 
-    if (name === "CAD 002" || name === "CAD 003") {
+    if (name.startsWith("CAD 002") || name.startsWith("CAD 003")) {
       groundBaseY = Math.max(groundBaseY, tempBox.max.y);
     }
 
@@ -217,32 +270,37 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
   });
 
   if (cadBox.isEmpty()) {
-    cadBox.set(new THREE.Vector3(-0.43, 0, -1.93), new THREE.Vector3(6.38, 1.12, 4.44));
+    cadBox.set(new THREE.Vector3(-0.6, 0, -2.1), new THREE.Vector3(4.64, 1.12, 3.72));
   }
 
   const cadCenter = cadBox.getCenter(new THREE.Vector3());
   const cadSize = cadBox.getSize(new THREE.Vector3());
 
-  // Core Unit 1 & 2 pad center (~[2.02, groundBaseY, 0.81]) sits right on the NPP plaza
-  // while central avenue between Unit 1 and Unit 2 is at x≈1.15, z≈0.85 (verified obstacle-free).
   const padCenter = findCenter("CAD 002") ?? {
     x: cadCenter.x,
     y: groundBaseY,
     z: cadCenter.z,
   };
 
-  const turbineHall1 = findCenter("CAD 080") ?? { x: 0.005, y: groundBaseY, z: -0.357 };
-  const turbineHall2 = findCenter("CAD 125") ?? { x: 1.91, y: groundBaseY, z: -0.357 };
-  const reactor1 = findCenter("CAD 017") ?? { x: 0.028, y: groundBaseY, z: -1.406 };
-  const reactor2 = findCenter("CAD 124") ?? { x: 1.926, y: groundBaseY, z: -1.401 };
-  const switchgear1 = findCenter("CAD 503") ?? { x: 0.623, y: groundBaseY, z: 0.01 };
-  const switchgear2 = findCenter("CAD 676") ?? { x: 2.523, y: groundBaseY, z: 0.011 };
-  const ventStack1 = findCenter("CAD 169") ?? { x: 1.01, y: groundBaseY, z: -1.83 };
-  const coolingTower1 = findCenter("CAD 177") ?? { x: 0.008, y: groundBaseY, z: 1.74 };
-  const coolingTower2 = findCenter("CAD 173") ?? { x: 1.884, y: groundBaseY, z: 1.74 };
+  const reactor1Bounds =
+    findUnionBox("CAD 017") ?? makeFallbackBox(0.028, 0, -1.406, 0.745, 1.11, 0.689);
+  const turbine1Bounds =
+    findUnionBox("CAD 080") ?? makeFallbackBox(0.005, 0, -0.357, 0.678, 0.544, 1.4);
+  const reactor2Bounds =
+    findUnionBox("CAD 124") ?? makeFallbackBox(1.926, 0, -1.401, 0.745, 1.11, 0.689);
+  const turbine2Bounds =
+    findUnionBox("CAD 125") ?? makeFallbackBox(1.91, 0, -0.357, 0.678, 0.544, 1.4);
+  const ventStack1Bounds =
+    findUnionBox("CAD 169") ?? makeFallbackBox(1.01, 0, -1.83, 0.2, 1.015, 0.2);
 
-  // Central Avenue midway between Unit 1 & Unit 2 (verified clear pavement at x≈1.15, z≈0.85)
-  const midUnitsX = (turbineHall1.x + turbineHall2.x) * 0.5 + 0.19;
+  const switchgear1 = findCenter("CAD 503") ?? { x: 0.68, y: groundBaseY, z: -0.26 };
+  const switchgear2 = findCenter("CAD 676") ?? { x: 2.58, y: groundBaseY, z: -0.26 };
+  const coolingTower1 = findCenter("CAD 177") ?? { x: 0.008, y: groundBaseY, z: 1.68 };
+  const coolingTower2 = findCenter("CAD 173") ?? { x: 1.884, y: groundBaseY, z: 1.68 };
+  const auxBuilding1 = findCenter("CAD 183") ?? { x: 0.027, y: groundBaseY, z: 0.977 };
+  const auxBuilding2 = findCenter("CAD 181") ?? { x: 1.903, y: groundBaseY, z: 0.977 };
+
+  const midUnitsX = (turbine1Bounds.center.x + turbine2Bounds.center.x) * 0.5;
   const siteCenter: Vec3Tuple = {
     x: padCenter.x,
     y: groundBaseY,
@@ -274,12 +332,12 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
 
   const anchors: SiteAnchors = {
     siteCenter,
-    playerSpawn: { x: midUnitsX, y: groundBaseY, z: 0.85 },
-    fireTruckSpawn: { x: midUnitsX + 0.08, y: groundBaseY, z: 0.42 },
-    turbineHall1: { x: turbineHall1.x, y: groundBaseY, z: turbineHall1.z },
-    turbineHall2: { x: turbineHall2.x, y: groundBaseY, z: turbineHall2.z },
-    reactor1: { x: reactor1.x, y: groundBaseY, z: reactor1.z },
-    reactor2: { x: reactor2.x, y: groundBaseY, z: reactor2.z },
+    playerSpawn: { x: 0.88, y: groundBaseY, z: 0.42 },
+    fireTruckSpawn: { x: 0.95, y: groundBaseY, z: 0.08 },
+    turbineHall1: { x: turbine1Bounds.center.x, y: groundBaseY, z: turbine1Bounds.center.z },
+    turbineHall2: { x: turbine2Bounds.center.x, y: groundBaseY, z: turbine2Bounds.center.z },
+    reactor1: { x: reactor1Bounds.center.x, y: groundBaseY, z: reactor1Bounds.center.z },
+    reactor2: { x: reactor2Bounds.center.x, y: groundBaseY, z: reactor2Bounds.center.z },
     switchgear1: { x: switchgear1.x, y: groundBaseY, z: switchgear1.z },
     switchgear2: { x: switchgear2.x, y: groundBaseY, z: switchgear2.z },
     coolingTowers: {
@@ -287,11 +345,18 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
       y: groundBaseY,
       z: coolingTower1.z,
     },
-    ventStack1: { x: ventStack1.x, y: groundBaseY, z: ventStack1.z },
-    kppExitMain: { x: midUnitsX, y: groundBaseY, z: 3.55 },
+    ventStack1: { x: ventStack1Bounds.center.x, y: groundBaseY, z: ventStack1Bounds.center.z },
+    kppExitMain: { x: midUnitsX + 0.12, y: groundBaseY, z: 3.45 },
     kppExitWest: { x: -0.52, y: groundBaseY, z: 1.15 },
     cutawayCenter,
     cutawaySize,
+    auxBuilding1: { x: auxBuilding1.x, y: groundBaseY, z: auxBuilding1.z },
+    auxBuilding2: { x: auxBuilding2.x, y: groundBaseY, z: auxBuilding2.z },
+    reactor1Bounds,
+    reactor2Bounds,
+    turbine1Bounds,
+    turbine2Bounds,
+    ventStack1Bounds,
   };
 
   return {
@@ -300,12 +365,7 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
     siteWidthMeters: cadSize.x * metersPerUnit,
     siteDepthMeters: cadSize.z * metersPerUnit,
     maxBuildingHeightMeters: cadSize.y * metersPerUnit,
-    siteBounds: {
-      min: { x: cadBox.min.x, y: cadBox.min.y, z: cadBox.min.z },
-      max: { x: cadBox.max.x, y: cadBox.max.y, z: cadBox.max.z },
-      center: { x: cadCenter.x, y: cadCenter.y, z: cadCenter.z },
-      size: { x: cadSize.x, y: cadSize.y, z: cadSize.z },
-    },
+    siteBounds: toBoundingBoxInfo(cadBox),
     groundBaseY,
     anchors,
     excludedBackdropCount,
@@ -315,8 +375,9 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
 
 /**
  * Prepares the full Genplan scene clone for the interactive modal:
- * hides the 360x360 white studio backdrop so sky/horizon feel authentic,
- * enables shadows gently, and separates ground vs wall meshes for Raycaster physics.
+ * - hides studio backdrops
+ * - isolates clippableMaterials (all building/equipment/pad materials) so whole-site Horizontal/Vertical
+ *   cross-section planes & two-part reactor split clipping work across the entire NPP assembly.
  */
 export function buildFullGenplanInstance(
   gltf: GLTF,
@@ -324,6 +385,7 @@ export function buildFullGenplanInstance(
 ): {
   root: THREE.Group;
   raycastTargets: RaycastTargets;
+  clippableMaterials: THREE.Material[];
 } {
   const sourceScene = gltf.scenes[1] ?? gltf.scene;
   const root = sourceScene.clone(true) as THREE.Group;
@@ -331,6 +393,7 @@ export function buildFullGenplanInstance(
 
   const groundTargets: THREE.Object3D[] = [];
   const wallTargets: THREE.Object3D[] = [];
+  const clippableMaterialsSet = new Set<THREE.Material>();
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
 
@@ -350,6 +413,23 @@ export function buildFullGenplanInstance(
     obj.castShadow = isCadStructureName(name);
     obj.receiveShadow = true;
 
+    // Clone materials once per mesh so DoubleSide + dynamic clippingPlanes never mutate shared GLB cache
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m) => {
+        const cloned = m.clone();
+        cloned.side = THREE.DoubleSide;
+        cloned.clipShadows = true;
+        clippableMaterialsSet.add(cloned);
+        return cloned;
+      });
+    } else if (obj.material) {
+      const cloned = obj.material.clone();
+      cloned.side = THREE.DoubleSide;
+      cloned.clipShadows = true;
+      obj.material = cloned;
+      clippableMaterialsSet.add(cloned);
+    }
+
     box.setFromObject(obj);
     box.getSize(size);
 
@@ -368,12 +448,12 @@ export function buildFullGenplanInstance(
   return {
     root,
     raycastTargets: { groundTargets, wallTargets },
+    clippableMaterials: Array.from(clippableMaterialsSet),
   };
 }
 
 /**
- * Prepares Scene 0 ("ВВЭР-1000 · разрез машзала") with the giant 200x200 studio backdrop hidden
- * so the user can smoothly inspect the detailed Turbine Hall interior cutaway.
+ * Prepares Scene 0 ("ВВЭР-1000 · разрез машзала") with the giant 200x200 studio backdrop hidden.
  */
 export function buildTurbineCutawayInstance(gltf: GLTF): THREE.Group | null {
   const sourceScene = gltf.scenes[0];
@@ -420,14 +500,12 @@ export function buildMiniSiteCoreGroup(gltf: GLTF, analysis: SiteMetricsAnalysis
     box.getSize(size);
     if (size.x > 10 || size.z > 10) return;
 
-    // Skip far-east perimeter pylons/fences (> 4.5 units) so mini preview stays tight on reactor/turbine/cooling blocks
     const center = box.getCenter(new THREE.Vector3());
     if (Math.abs(center.x - cx) > 3.2 || Math.abs(center.z - cz) > 3.2) {
-      if (name !== "CAD 002" && name !== "CAD 003") return;
+      if (!name.startsWith("CAD 002") && !name.startsWith("CAD 003")) return;
     }
 
     const meshClone = obj.clone(false);
-    // Apply accumulated world transform directly since we flatten into centeredGroup
     obj.matrixWorld.decompose(meshClone.position, meshClone.quaternion, meshClone.scale);
     meshClone.position.x -= cx;
     meshClone.position.y -= cy;
@@ -435,7 +513,6 @@ export function buildMiniSiteCoreGroup(gltf: GLTF, analysis: SiteMetricsAnalysis
     centeredGroup.add(meshClone);
   });
 
-  // Normalize mini-preview to fit comfortably inside a ~3.6 unit radius
   const miniBox = new THREE.Box3().setFromObject(centeredGroup);
   const miniSize = miniBox.getSize(new THREE.Vector3());
   const maxSpan = Math.max(miniSize.x, miniSize.z, 1);

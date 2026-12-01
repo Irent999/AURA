@@ -6,6 +6,8 @@ export type ViewControlMode = "orbit" | "first_person" | "fire_truck";
 
 export type HeldToolId = "dosimeter" | "extinguisher" | "hose";
 
+export type SectionCutOrientation = "off" | "horizontal" | "vertical";
+
 export type SiteZoneId =
   | "center_plaza"
   | "turbine_hall_1"
@@ -46,6 +48,13 @@ export interface SiteAnchors {
   kppExitWest: Vec3Tuple;
   cutawayCenter: Vec3Tuple;
   cutawaySize: Vec3Tuple;
+  auxBuilding1: Vec3Tuple;
+  auxBuilding2: Vec3Tuple;
+  reactor1Bounds: SiteBoundingBoxInfo;
+  reactor2Bounds: SiteBoundingBoxInfo;
+  turbine1Bounds: SiteBoundingBoxInfo;
+  turbine2Bounds: SiteBoundingBoxInfo;
+  ventStack1Bounds: SiteBoundingBoxInfo;
 }
 
 export interface SiteMetricsAnalysis {
@@ -68,7 +77,7 @@ export interface FireHotspotSpec {
   id: string;
   label: string;
   position: Vec3Tuple;
-  /** Optional vertical height offset in meters (e.g. roof/stack height) */
+  /** Optional vertical height offset in meters (e.g. inside turbine/reactor or on roof/stack) */
   elevationMeters?: number;
   /** Radius in real meters */
   radiusMeters: number;
@@ -78,6 +87,8 @@ export interface FireHotspotSpec {
   radSourceWeight: number;
   /** Visual plume behavior for this hotspot */
   behavior: PlumeVisualBehavior;
+  /** Marks reactor compartment explosion effect */
+  isReactorExplosion?: boolean;
 }
 
 export interface EmergencyExitSpec {
@@ -155,7 +166,9 @@ export interface SimulationHudSnapshot {
   hoseConnected: boolean;
   hoseLengthMeters: number;
   nearTruck: boolean;
+  nearTruckCab: boolean;
   nearTruckRear: boolean;
+  contextActionLabel: string | null;
   heldTool: HeldToolId;
   controlMode: ViewControlMode;
   truckSpeedKmh: number;
@@ -163,6 +176,7 @@ export interface SimulationHudSnapshot {
   distanceToNearestFireMeters: number | null;
   vrSupported: boolean;
   vrActive: boolean;
+  isGrounded: boolean;
 }
 
 export interface RaycastTargets {

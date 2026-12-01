@@ -14,11 +14,13 @@ import {
   ShieldAlert,
   Layers,
   Glasses,
+  SplitSquareHorizontal,
 } from "lucide-react";
 import { SiteAssemblyCanvas } from "./SiteAssemblyCanvas";
 import { SCENARIO_LABELS, SITE_ZONE_LABELS } from "./scenarios";
 import type {
   HeldToolId,
+  SectionCutOrientation,
   SimulationHudSnapshot,
   SiteMetricsAnalysis,
   SiteScenarioDefinition,
@@ -80,8 +82,12 @@ export function SiteAssemblyModal({
 
   const [mchsActive, setMchsActive] = useState(initialMchsActive);
   const [sirenActive, setSirenActive] = useState(false);
-  const [truckHoseManual, setTruckHoseManual] = useState(false);
-  const [handExtManual, setHandExtManual] = useState(false);
+  const [waterSprayManual, setWaterSprayManual] = useState(false);
+  const [foamSprayManual, setFoamSprayManual] = useState(false);
+
+  const [sectionMode, setSectionMode] = useState<SectionCutOrientation>("off");
+  const [sectionLevel, setSectionLevel] = useState<number>(0.36);
+  const [splitReactorView, setSplitReactorView] = useState(false);
   const [vrNotice, setVrNotice] = useState<string | null>(null);
 
   const [analysis, setAnalysis] = useState<SiteMetricsAnalysis | null>(null);
@@ -92,8 +98,10 @@ export function SiteAssemblyModal({
   useEffect(() => {
     if (!isOpen) {
       setSirenActive(false);
-      setTruckHoseManual(false);
-      setHandExtManual(false);
+      setWaterSprayManual(false);
+      setFoamSprayManual(false);
+      setSplitReactorView(false);
+      setSectionMode("off");
       setVrNotice(null);
       return;
     }
@@ -133,8 +141,8 @@ export function SiteAssemblyModal({
   const handleSelectScenario = (nextId: SiteScenarioId) => {
     setScenarioId(nextId);
     onScenarioChange?.(nextId);
-    setTruckHoseManual(false);
-    setHandExtManual(false);
+    setWaterSprayManual(false);
+    setFoamSprayManual(false);
     const matched = scenarios.find((s) => s.id === nextId);
     if (matched) {
       setActiveZone(matched.focusZone);
@@ -147,12 +155,13 @@ export function SiteAssemblyModal({
     const next = !mchsActive;
     setMchsActive(next);
     if (next) {
+      setSplitReactorView(false);
       setControlMode("fire_truck");
       setSirenActive(true);
     } else {
       setSirenActive(false);
-      setTruckHoseManual(false);
-      setHandExtManual(false);
+      setWaterSprayManual(false);
+      setFoamSprayManual(false);
       setControlMode("orbit");
     }
   };
@@ -160,6 +169,13 @@ export function SiteAssemblyModal({
   const handleSelectTool = useCallback(
     (tool: HeldToolId) => {
       setHeldTool(tool);
+      setSplitReactorView(false);
+      if (tool !== "extinguisher") {
+        setFoamSprayManual(false);
+      }
+      if (tool !== "hose") {
+        setWaterSprayManual(false);
+      }
       if (controlMode === "orbit") {
         setControlMode("first_person");
       }
@@ -168,33 +184,80 @@ export function SiteAssemblyModal({
   );
 
   const handleJumpZone = (zone: SiteZoneId) => {
+    setSplitReactorView(false);
     setActiveZone(zone);
     setZoneJumpNonce((n) => n + 1);
-    if (zone === "turbine_cutaway") {
-      setControlMode("orbit");
-    } else if (controlMode !== "orbit") {
+    if (controlMode !== "orbit") {
       setControlMode("orbit");
     }
   };
 
   const handleResetScenario = () => {
-    setTruckHoseManual(false);
-    setHandExtManual(false);
+    setWaterSprayManual(false);
+    setFoamSprayManual(false);
     setResetNonce((n) => n + 1);
   };
 
-  const handleToggleSpray = () => {
-    if (controlMode === "fire_truck") {
-      setTruckHoseManual((v) => !v);
+  const handleToggleSectionMode = () => {
+    setSplitReactorView(false);
+    if (sectionMode === "off") {
+      setSectionMode("horizontal");
+      setSectionLevel(0.36);
     } else {
-      if (controlMode === "orbit") {
-        setControlMode("first_person");
-      }
-      if (heldTool === "dosimeter") {
-        setHeldTool("extinguisher");
-      }
-      setHandExtManual((v) => !v);
+      setSectionMode("off");
     }
+  };
+
+  const handleSelectSectionOrientation = (orientation: SectionCutOrientation) => {
+    setSplitReactorView(false);
+    setSectionMode(orientation);
+    if (orientation === "horizontal") {
+      setSectionLevel(0.36);
+    } else if (orientation === "vertical") {
+      setSectionLevel(0.16);
+    }
+  };
+
+  const handleToggleSplitReactor = () => {
+    const next = !splitReactorView;
+    setSplitReactorView(next);
+    if (next) {
+      if (activeZone === "turbine_cutaway") {
+        setActiveZone("reactor_1");
+        setZoneJumpNonce((n) => n + 1);
+      }
+      if (controlMode !== "orbit") {
+        setControlMode("orbit");
+      }
+    }
+  };
+
+  const handleToggleWaterSpray = () => {
+    if (controlMode === "fire_truck") {
+      setWaterSprayManual((v) => !v);
+      return;
+    }
+    if (controlMode === "orbit") {
+      setControlMode("first_person");
+    }
+    setFoamSprayManual(false);
+    if (hud?.hoseAvailable) {
+      setHeldTool("hose");
+      setWaterSprayManual((v) => !v);
+    } else {
+      setVrNotice("Подойдите сзади к АЦ-40 или нажмите E у машины для подключения рукава");
+    }
+  };
+
+  const handleToggleFoamSpray = () => {
+    if (controlMode === "fire_truck") {
+      setControlMode("first_person");
+    } else if (controlMode === "orbit") {
+      setControlMode("first_person");
+    }
+    setWaterSprayManual(false);
+    setHeldTool("extinguisher");
+    setFoamSprayManual((v) => !v);
   };
 
   if (!isOpen) return null;
@@ -219,15 +282,17 @@ export function SiteAssemblyModal({
 
   const contextHint =
     vrNotice ??
+    hud?.contextActionLabel ??
     (controlMode === "fire_truck"
-      ? "E — выйти к рукаву · H — сирена · Space — ствол"
-      : hud?.nearTruckRear && !hud.hoseConnected
-        ? "Сзади АЦ-40: [3] подключить рукав · E — в машину"
-        : hud?.nearTruck
-          ? "E — сесть в АЦ-40 · H — сирена"
-          : hud?.hoseConnected
-            ? `Рукав ${hud.hoseLengthMeters}/55 м · F/Space — подача`
-            : null);
+      ? "WASD — езда · E — выйти к рукаву · H — сирена · Space/F — лафетный ствол"
+      : controlMode === "first_person"
+        ? hud?.hoseConnected
+          ? `Рукав ${hud.hoseLengthMeters}/95 м · WASD — шаг · Space — прыжок · F — подача`
+          : "WASD — шаг · Space — прыжок · E — АЦ-40/рукав · F — подача"
+        : null);
+
+  const waterActive = Boolean(waterSprayManual || hud?.truckHoseActive || hud?.hoseStreamActive);
+  const foamActive = Boolean(foamSprayManual || hud?.handExtinguisherActive);
 
   return (
     <div
@@ -246,8 +311,11 @@ export function SiteAssemblyModal({
         resetNonce={resetNonce}
         vrToggleNonce={vrToggleNonce}
         sirenActive={sirenActive}
-        truckHoseManual={truckHoseManual}
-        handExtinguisherManual={handExtManual}
+        waterSprayManual={waterSprayManual}
+        foamSprayManual={foamSprayManual}
+        sectionMode={sectionMode}
+        sectionLevel={sectionLevel}
+        splitReactorView={splitReactorView}
         windDirectionDeg={windDirection}
         windSpeedMs={windSpeed}
         onControlModeChange={setControlMode}
@@ -258,6 +326,34 @@ export function SiteAssemblyModal({
         onHudUpdate={setHud}
         onLoadError={setLoadError}
       />
+
+      {/* Two-Part Split Reactor Overlay Divider */}
+      {analysis && splitReactorView && !hud?.vrActive && (
+        <div className="absolute inset-0 pointer-events-none flex">
+          <div className="w-1/2 h-full border-r border-cyan-400/50 relative">
+            <div
+              className="absolute top-14 left-3 px-2.5 py-1 rounded border text-[11px] font-mono text-cyan-200"
+              style={{
+                backgroundColor: "rgba(15, 20, 32, 0.88)",
+                borderColor: "rgba(56, 189, 248, 0.35)",
+              }}
+            >
+              Часть 1 · Западная половина реактора
+            </div>
+          </div>
+          <div className="w-1/2 h-full relative">
+            <div
+              className="absolute top-14 right-3 px-2.5 py-1 rounded border text-[11px] font-mono text-amber-200"
+              style={{
+                backgroundColor: "rgba(15, 20, 32, 0.88)",
+                borderColor: "rgba(245, 158, 11, 0.35)",
+              }}
+            >
+              Часть 2 · Восточная половина реактора
+            </div>
+          </div>
+        </div>
+      )}
 
       {!analysis && !loadError && (
         <div
@@ -316,10 +412,10 @@ export function SiteAssemblyModal({
         </div>
       )}
 
-      {/* Compact Contextual Hint Pill (Top-Center, only when actionable) */}
+      {/* Compact Contextual Hint Strip */}
       {analysis && contextHint && (
         <div
-          className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full border text-xs font-medium text-slate-200 pointer-events-none whitespace-nowrap"
+          className="hidden lg:block absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full border text-xs font-medium text-slate-200 pointer-events-none whitespace-nowrap"
           style={{
             backgroundColor: "rgba(15, 20, 32, 0.9)",
             borderColor: "rgba(56, 189, 248, 0.3)",
@@ -329,13 +425,63 @@ export function SiteAssemblyModal({
         </div>
       )}
 
-      {/* Sleek Screenshot-3 Style Bottom Floating Controls */}
+      {/* Sleek Bottom Floating Controls */}
       {analysis && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[calc(100vw-20px)] flex flex-col items-center gap-1.5 pointer-events-auto">
-          {/* Upper Held-Tool Strip */}
+          {/* Whole-Site Section Controls Strip (visible when Разрез is active) */}
+          {sectionMode !== "off" && !splitReactorView && (
+            <div
+              className="flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border"
+              style={{
+                backgroundColor: "rgba(18, 24, 36, 0.94)",
+                borderColor: "rgba(34, 211, 238, 0.38)",
+              }}
+            >
+              <span className="text-[11px] font-medium text-cyan-300">Разрез площадки:</span>
+              <div className="flex items-center rounded border border-slate-700 bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectSectionOrientation("horizontal")}
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                    sectionMode === "horizontal"
+                      ? "bg-cyan-500 text-slate-950 font-semibold"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  Горизонтальный
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSectionOrientation("vertical")}
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                    sectionMode === "vertical"
+                      ? "bg-cyan-500 text-slate-950 font-semibold"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  Вертикальный
+                </button>
+              </div>
+              <input
+                type="range"
+                min={0.05}
+                max={0.95}
+                step={0.01}
+                value={sectionLevel}
+                onChange={(e) => setSectionLevel(parseFloat(e.target.value))}
+                aria-label="Уровень разреза"
+                className="w-28 accent-cyan-400 cursor-pointer"
+              />
+              <span className="text-[11px] font-mono text-slate-300 tabular-nums w-9 text-right">
+                {Math.round(sectionLevel * 100)}%
+              </span>
+            </div>
+          )}
+
+          {/* Upper Held-Tool & Synchronized Spray Strip */}
           {controlMode !== "fire_truck" && (
             <div
-              className="flex items-center gap-1 p-1 rounded-lg border"
+              className="flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg border"
               style={{
                 backgroundColor: "rgba(22, 27, 38, 0.92)",
                 borderColor: "rgba(148, 163, 184, 0.22)",
@@ -375,7 +521,7 @@ export function SiteAssemblyModal({
                     ? "bg-sky-600 text-white font-semibold"
                     : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
-                title="Подключить пожарный рукав сзади АЦ-40"
+                title="Подключить пожарный рукав сзади АЦ-40 (E)"
               >
                 <Droplets className="w-3.5 h-3.5" />
                 [3] Рукав{" "}
@@ -386,6 +532,36 @@ export function SiteAssemblyModal({
                       ? "готов"
                       : "у АЦ-40"}
                 </span>
+              </button>
+
+              <div className="h-4 w-px bg-slate-700 mx-0.5" />
+
+              <button
+                type="button"
+                onClick={handleToggleFoamSpray}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  foamActive
+                    ? "bg-rose-500 text-white border-rose-300"
+                    : "bg-slate-900 text-slate-200 border-slate-700 hover:border-rose-400/60"
+                }`}
+                title="Подача пены из огнетушителя (F)"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                {foamActive ? "Пена: ВКЛ" : "Подача пены"}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleWaterSpray}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  waterActive
+                    ? "bg-sky-500 text-white border-sky-300"
+                    : "bg-slate-900 text-slate-200 border-slate-700 hover:border-sky-400/60"
+                }`}
+                title="Подача воды из пожарного рукава (F)"
+              >
+                <Droplets className="w-3.5 h-3.5" />
+                {waterActive ? "Вода: ВКЛ" : "Подача воды"}
               </button>
             </div>
           )}
@@ -440,7 +616,10 @@ export function SiteAssemblyModal({
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setControlMode(m.id)}
+                    onClick={() => {
+                      setSplitReactorView(false);
+                      setControlMode(m.id);
+                    }}
                     className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
                       active ? "bg-slate-100 text-slate-950" : "text-slate-300 hover:text-white"
                     }`}
@@ -452,7 +631,7 @@ export function SiteAssemblyModal({
               })}
             </div>
 
-            {/* Zone Select + Cutaway Toggle */}
+            {/* Zone Select */}
             <select
               value={activeZone === "turbine_cutaway" ? "center_plaza" : activeZone}
               onChange={(e) => handleJumpZone(e.target.value as SiteZoneId)}
@@ -466,22 +645,34 @@ export function SiteAssemblyModal({
               ))}
             </select>
 
+            {/* Whole-Site Section Cut */}
             <button
               type="button"
-              onClick={() =>
-                handleJumpZone(
-                  activeZone === "turbine_cutaway" ? "turbine_hall_1" : "turbine_cutaway",
-                )
-              }
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
-                activeZone === "turbine_cutaway"
-                  ? "bg-cyan-600/30 text-cyan-200 border-cyan-400"
+              onClick={handleToggleSectionMode}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
+                sectionMode !== "off" && !splitReactorView
+                  ? "bg-cyan-600/35 text-cyan-200 border-cyan-400"
                   : "bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/50"
               }`}
-              title="Разрез машзала ВВЭР-1000"
+              title="Разрез всей 3D-площадки (горизонтальный и вертикальный)"
             >
               <Layers className="w-3.5 h-3.5" />
               Разрез
+            </button>
+
+            {/* Two-Part Reactor Explosion Split View */}
+            <button
+              type="button"
+              onClick={handleToggleSplitReactor}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
+                splitReactorView
+                  ? "bg-amber-600/40 text-amber-200 border-amber-400"
+                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50"
+              }`}
+              title="Разделить реактор на 2 части для осмотра взрыва с обеих сторон"
+            >
+              <SplitSquareHorizontal className="w-3.5 h-3.5" />
+              Реактор (2 части)
             </button>
 
             {/* MCHS Button */}
@@ -507,7 +698,7 @@ export function SiteAssemblyModal({
               Эвакуация {hud ? `${hud.evacuatedNpcs}/${hud.totalNpcs}` : "0/0"}
             </span>
 
-            {/* Siren [H] + Spray + Reset + VR */}
+            {/* Siren [H] */}
             <button
               type="button"
               onClick={() => setSirenActive((s) => !s)}
@@ -526,23 +717,22 @@ export function SiteAssemblyModal({
               <span className="hidden sm:inline">Сирена</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleToggleSpray}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
-                truckHoseManual ||
-                handExtManual ||
-                hud?.truckHoseActive ||
-                hud?.handExtinguisherActive ||
-                hud?.hoseStreamActive
-                  ? "bg-sky-600/35 text-sky-200 border-sky-400"
-                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
-              }`}
-              title="Подача воды / пены (F или Space)"
-            >
-              <Droplets className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Подача</span>
-            </button>
+            {/* Direct Water Spray button when driving AC-40 */}
+            {controlMode === "fire_truck" && (
+              <button
+                type="button"
+                onClick={handleToggleWaterSpray}
+                className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
+                  waterActive
+                    ? "bg-sky-600/40 text-sky-200 border-sky-400"
+                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
+                }`}
+                title="Лафетный ствол АЦ-40 (Space или F)"
+              >
+                <Droplets className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Подача воды</span>
+              </button>
+            )}
 
             <button
               type="button"
