@@ -30,7 +30,7 @@ import {
   type VrHandToolRig,
   type WaterJetRig,
 } from "./proceduralEntities";
-import { resolveHorizontalCollision, sampleSurfaceY } from "./raycastGround";
+import { resolveHorizontalCollision, sampleBuildingAnchorY, sampleSurfaceY } from "./raycastGround";
 import {
   computeLiveDosimeter,
   getReactorSplitCameraTargets,
@@ -69,6 +69,7 @@ interface SiteAssemblyCanvasProps {
   onControlModeChange: (mode: ViewControlMode) => void;
   onHeldToolChange: (tool: HeldToolId) => void;
   onToggleSiren: () => void;
+  onActivateMchs?: () => void;
   onVrStatusNotice: (message: string | null) => void;
   onAnalysisReady: (analysis: SiteMetricsAnalysis, scenarios: SiteScenarioDefinition[]) => void;
   onHudUpdate: (snapshot: SimulationHudSnapshot) => void;
@@ -117,6 +118,7 @@ export function SiteAssemblyCanvas({
   onControlModeChange,
   onHeldToolChange,
   onToggleSiren,
+  onActivateMchs,
   onVrStatusNotice,
   onAnalysisReady,
   onHudUpdate,
@@ -151,6 +153,8 @@ export function SiteAssemblyCanvas({
   onHeldToolChangeRef.current = onHeldToolChange;
   const onToggleSirenRef = useRef(onToggleSiren);
   onToggleSirenRef.current = onToggleSiren;
+  const onActivateMchsRef = useRef(onActivateMchs);
+  onActivateMchsRef.current = onActivateMchs;
   const onVrStatusNoticeRef = useRef(onVrStatusNotice);
   onVrStatusNoticeRef.current = onVrStatusNotice;
   const onHudUpdateRef = useRef(onHudUpdate);
@@ -159,10 +163,15 @@ export function SiteAssemblyCanvas({
   onAnalysisReadyRef.current = onAnalysisReady;
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
+  const activeZoneRef = useRef<SiteZoneId>(activeZone);
+  activeZoneRef.current = activeZone;
+  const prevZoneJumpNonceRef = useRef<number>(zoneJumpNonce);
 
   const sirenAudioRef = useRef<FireTruckSirenAudio | null>(null);
   const rebuildScenarioRef = useRef<((id: SiteScenarioId) => void) | null>(null);
-  const jumpZoneRef = useRef<((zone: SiteZoneId) => void) | null>(null);
+  const jumpZoneRef = useRef<((zone: SiteZoneId, teleportWalkPlayer?: boolean) => void) | null>(
+    null,
+  );
   const toggleVrSessionRef = useRef<(() => void) | null>(null);
 
   // Sync Web Audio Siren immediately on toggle (ZERO dosimeter sound)
@@ -182,7 +191,10 @@ export function SiteAssemblyCanvas({
   }, [scenarioId, resetNonce]);
 
   useEffect(() => {
-    jumpZoneRef.current?.(activeZone);
+    if (zoneJumpNonce !== prevZoneJumpNonceRef.current) {
+      prevZoneJumpNonceRef.current = zoneJumpNonce;
+      jumpZoneRef.current?.(activeZone, true);
+    }
   }, [activeZone, zoneJumpNonce]);
 
   useEffect(() => {
@@ -239,14 +251,14 @@ export function SiteAssemblyCanvas({
     cameraRig.name = "AURA_CameraRig";
     scene.add(cameraRig);
 
-    // Critical near/far range for unitScale = 0.01 (1m = 0.01 units)
-    const camera = new THREE.PerspectiveCamera(54, width / height, 0.002, 250);
+    // Critical near/far range for unitScale = 0.01 (0.0008 = 8cm prevents near-clipping on held tools)
+    const camera = new THREE.PerspectiveCamera(54, width / height, 0.0008, 250);
     camera.position.set(2.8, 1.15, 2.75);
     cameraRig.add(camera);
 
     // Dedicated cameras for Two-Part Split Reactor Explosion inspection
-    const splitCamL = new THREE.PerspectiveCamera(48, width / (2 * height), 0.002, 250);
-    const splitCamR = new THREE.PerspectiveCamera(48, width / (2 * height), 0.002, 250);
+    const splitCamL = new THREE.PerspectiveCamera(48, width / (2 * height), 0.001, 250);
+    const splitCamR = new THREE.PerspectiveCamera(48, width / (2 * height), 0.001, 250);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -282,12 +294,16 @@ export function SiteAssemblyCanvas({
     scene.add(scenarioGroup);
 
     // --- WebXR VR Controllers & Support Detection ---
+    const vrSecureContext = typeof window !== "undefined" ? window.isSecureContext : false;
     let vrSupported = false;
     let activeXrSession: XRSession | null = null;
     let vrTriggerPressed = false;
     let prevVrBtnA = false;
+    let prevVrLeftTrigger = false;
     let prevVrBtnB = false;
     let prevVrGrip = false;
+    let prevVrJump = false;
+    let vrYawOffset = 0;
 
     const controller0 = renderer.xr.getController(0);
     const controller1 = renderer.xr.getController(1);
@@ -355,7 +371,12 @@ export function SiteAssemblyCanvas({
     let currentScenario: SiteScenarioDefinition | null = null;
     let genplanRoot: THREE.Group | null = null;
     let cutawayRoot: THREE.Group | null = null;
-    let raycastTargets: RaycastTargets = { groundTargets: [], wallTargets: [] };
+    let raycastTargets: RaycastTargets = {
+      groundTargets: [],
+      wallTargets: [],
+      walkableSurfaceTargets: [],
+      buildingMeshes: {},
+    };
     let clippableMaterials: THREE.Material[] = [];
     let activeSceneMode: "genplan" | "cutaway" = "genplan";
 
@@ -433,6 +454,7 @@ export function SiteAssemblyCanvas({
         playerYaw = truckYaw + Math.PI;
         playerPitch = -0.06;
         hoseUnlockedFromTruck = true;
+        onActivateMchsRef.current?.();
         onControlModeChangeRef.current("first_person");
         return;
       }
@@ -451,6 +473,7 @@ export function SiteAssemblyCanvas({
       // Near rear pump reel in walking mode: connect or toggle fire hose directly via [E]
       if (mode === "first_person" && distToRearM <= 4.2 && distToRearM <= distToCabM + 0.6) {
         hoseUnlockedFromTruck = true;
+        onActivateMchsRef.current?.();
         if (heldToolRef.current !== "hose") {
           onHeldToolChangeRef.current("hose");
         } else {
@@ -460,6 +483,7 @@ export function SiteAssemblyCanvas({
       }
 
       if (distToTruckM <= 8.0 || mode === "orbit") {
+        onActivateMchsRef.current?.();
         onControlModeChangeRef.current("fire_truck");
       }
     };
@@ -618,8 +642,9 @@ export function SiteAssemblyCanvas({
       }
     };
 
-    const applyZoneCamera = (zone: SiteZoneId) => {
+    const applyZoneCamera = (zone: SiteZoneId, teleportWalkPlayer = false) => {
       if (!siteAnalysis) return;
+      const s = siteAnalysis.unitScale;
       const preset = getZoneCameraTarget(zone, siteAnalysis);
       activeSceneMode = preset.sceneMode;
 
@@ -629,9 +654,49 @@ export function SiteAssemblyCanvas({
 
       scene.fog = new THREE.FogExp2(0x0c1422, activeSceneMode === "cutaway" ? 0.015 : 0.036);
 
-      if (!renderer.xr.isPresenting) {
-        cameraRig.position.set(0, 0, 0);
-        cameraRig.rotation.set(0, 0, 0);
+      if (teleportWalkPlayer && activeSceneMode === "genplan") {
+        const wp = preset.walkPosition;
+        const safeY = sampleSurfaceY(
+          wp.x,
+          wp.z,
+          raycastTargets.walkableSurfaceTargets,
+          wp.y,
+          wp.y + 0.9 * s,
+        );
+        playerPos.set(wp.x, safeY, wp.z);
+        playerYaw = wp.yaw;
+        vrYawOffset = wp.yaw;
+        playerPitch = -0.05;
+        playerVelY = 0;
+        playerGrounded = true;
+
+        if (playerRig) {
+          playerRig.group.position.copy(playerPos);
+          playerRig.group.rotation.y = playerYaw + Math.PI;
+        }
+      }
+
+      if (renderer.xr.isPresenting) {
+        cameraRig.position.copy(playerPos);
+        cameraRig.rotation.set(0, vrYawOffset, 0);
+        cameraRig.scale.setScalar(s);
+        return;
+      }
+
+      cameraRig.scale.setScalar(1);
+      cameraRig.position.set(0, 0, 0);
+      cameraRig.rotation.set(0, 0, 0);
+
+      if (controlModeRef.current === "first_person" && activeSceneMode === "genplan") {
+        const eyeY = playerPos.y + 1.65 * s;
+        camera.position.set(playerPos.x, eyeY, playerPos.z);
+        _lookAtPt.set(
+          playerPos.x - Math.sin(playerYaw) * Math.cos(playerPitch) * 10 * s,
+          eyeY + Math.sin(playerPitch) * 10 * s,
+          playerPos.z - Math.cos(playerYaw) * Math.cos(playerPitch) * 10 * s,
+        );
+        camera.lookAt(_lookAtPt);
+      } else {
         camera.position.set(preset.position.x, preset.position.y, preset.position.z);
         controls.target.set(preset.target.x, preset.target.y, preset.target.z);
         controls.update();
@@ -666,7 +731,7 @@ export function SiteAssemblyCanvas({
         exitGates.push(gate);
       }
 
-      // 2. Building-Anchored Fire, Smoke & Internal Reactor Explosion Rigs
+      // 2. Strictly Building- and Equipment-Anchored Fire, Smoke & Reactor Explosion Rigs (Raycaster verified)
       let hasReactor1Explosion = false;
       for (const fSpec of def.hotspots) {
         const baseY = sampleSurfaceY(
@@ -675,7 +740,23 @@ export function SiteAssemblyCanvas({
           raycastTargets.groundTargets,
           g,
         );
-        const y = baseY + (fSpec.elevationMeters ?? 0) * s;
+        const expectedY = baseY + (fSpec.elevationMeters ?? 0) * s;
+
+        let y = expectedY;
+        if (fSpec.targetCadPrefix === "CAD 169") {
+          y = siteAnalysis.anchors.ventStack1Bounds.max.y - 1.5 * s;
+        } else if (fSpec.targetCadPrefix) {
+          y = sampleBuildingAnchorY(
+            fSpec.position.x,
+            fSpec.position.z,
+            raycastTargets.buildingMeshes[fSpec.targetCadPrefix],
+            baseY,
+            s,
+            fSpec.anchorMode ?? "roof",
+            expectedY,
+          );
+        }
+
         const rig = createFireSmokeRig(s, fSpec.radiusMeters, fSpec.behavior);
         rig.group.position.set(fSpec.position.x, y, fSpec.position.z);
         scenarioGroup.add(rig.group);
@@ -702,11 +783,11 @@ export function SiteAssemblyCanvas({
         });
       }
 
-      // Standby Reactor 1 internal explosion rig so "Взрыв (2 части)" always shows live dynamics inside the split core
+      // Standby Reactor 1 internal explosion rig inside CAD 019 core for "Реактор (2 части)"
       if (!hasReactor1Explosion) {
-        const rb = siteAnalysis.anchors.reactor1Bounds;
-        standbyReactorExplosion = createReactorExplosionRig(s, 9.5);
-        standbyReactorExplosion.group.position.set(rb.center.x, g + 40 * s, rb.center.z);
+        const rc = siteAnalysis.anchors.reactor1CoreBounds;
+        standbyReactorExplosion = createReactorExplosionRig(s, 9.0);
+        standbyReactorExplosion.group.position.set(rc.center.x, rc.center.y, rc.center.z);
         standbyReactorExplosion.group.visible = false;
         scenarioGroup.add(standbyReactorExplosion.group);
       }
@@ -789,7 +870,8 @@ export function SiteAssemblyCanvas({
       firstPersonHands = createFirstPersonHandRig(s);
       camera.add(firstPersonHands.group);
 
-      vrHandTools = createVrHandToolRig(s);
+      // VR hand tools built in real meters (1.0), scaled cleanly by cameraRig.scale = unitScale during XR
+      vrHandTools = createVrHandToolRig(1.0);
       assignVrHands();
 
       // 6. Dynamic Hose + Water/Foam Particle Streams
@@ -803,7 +885,7 @@ export function SiteAssemblyCanvas({
       playerHoseJet = createWaterJetRig(s, "hose");
       scenarioGroup.add(playerHoseJet.points);
 
-      applyZoneCamera(def.focusZone);
+      applyZoneCamera(def.focusZone, false);
     };
 
     rebuildScenarioRef.current = spawnScenario;
@@ -813,9 +895,15 @@ export function SiteAssemblyCanvas({
     const onXrSessionEnd = () => {
       activeXrSession = null;
       vrTriggerPressed = false;
+      prevVrBtnA = false;
+      prevVrLeftTrigger = false;
+      prevVrBtnB = false;
+      prevVrGrip = false;
+      prevVrJump = false;
+      cameraRig.scale.setScalar(1);
       cameraRig.position.set(0, 0, 0);
       cameraRig.rotation.set(0, 0, 0);
-      applyZoneCamera(activeZone);
+      applyZoneCamera(activeZoneRef.current, false);
       onVrStatusNoticeRef.current(null);
       if (isSoftwareGl) {
         renderer.setAnimationLoop(null);
@@ -833,15 +921,25 @@ export function SiteAssemblyCanvas({
         return;
       }
 
+      if (!window.isSecureContext) {
+        onVrStatusNoticeRef.current(
+          "Для WebXR требуется HTTPS (запустите npm run dev:https) или localhost",
+        );
+        return;
+      }
+
       if (!("xr" in navigator) || !navigator.xr) {
-        onVrStatusNoticeRef.current("WebXR недоступен в этом браузере");
+        onVrStatusNoticeRef.current("WebXR не поддерживается этим браузером");
         return;
       }
 
       try {
         const supported = await navigator.xr.isSessionSupported("immersive-vr");
+        vrSupported = supported;
         if (!supported) {
-          onVrStatusNoticeRef.current("VR-шлем не подключён");
+          onVrStatusNoticeRef.current(
+            "VR-шлем не обнаружен (проверьте OpenXR / SteamVR / Quest Link)",
+          );
           return;
         }
         const session = await navigator.xr.requestSession("immersive-vr", {
@@ -854,7 +952,7 @@ export function SiteAssemblyCanvas({
           onControlModeChangeRef.current("first_person");
         }
         if (activeSceneMode !== "genplan") {
-          applyZoneCamera("center_plaza");
+          applyZoneCamera("center_plaza", true);
         }
 
         if (softwareTimer !== null) {
@@ -863,11 +961,32 @@ export function SiteAssemblyCanvas({
         }
         cancelAnimationFrame(rafId);
 
-        await renderer.xr.setSession(session);
+        const s = siteAnalysis?.unitScale ?? 0.01;
+        cameraRig.scale.setScalar(s);
+        cameraRig.position.copy(playerPos);
+        vrYawOffset = playerYaw - Math.PI;
+        cameraRig.rotation.set(0, vrYawOffset, 0);
+
+        try {
+          renderer.xr.setReferenceSpaceType("local-floor");
+          await renderer.xr.setSession(session);
+        } catch {
+          renderer.xr.setReferenceSpaceType("local");
+          await renderer.xr.setSession(session);
+        }
         renderer.setAnimationLoop(animateTick);
         onVrStatusNoticeRef.current("VR-режим активен");
-      } catch {
-        onVrStatusNoticeRef.current("Не удалось запустить VR-сессию");
+      } catch (err) {
+        cameraRig.scale.setScalar(1);
+        activeXrSession = null;
+        const msg = err instanceof Error ? err.message : "";
+        if (/notallowed|security|permission/i.test(msg)) {
+          onVrStatusNoticeRef.current("Доступ к VR запрещён политикой или разрешениями браузера");
+        } else {
+          onVrStatusNoticeRef.current(
+            "Не удалось запустить VR-сессию (проверьте OpenXR-рантайм и HTTPS)",
+          );
+        }
       }
     };
 
@@ -950,34 +1069,59 @@ export function SiteAssemblyCanvas({
       let vrMoveForward = 0;
       let vrMoveStrafe = 0;
       let vrTurnAxis = 0;
+      let vrGamepadTrigger = false;
+      let vrLeftTrigger = false;
       let vrSqueeze = false;
       let vrBtnA = false;
       let vrBtnB = false;
+      let vrJumpPressed = false;
 
-      if (isVrPresenting) {
+      if (isVrPresenting && siteAnalysis) {
+        cameraRig.scale.setScalar(siteAnalysis.unitScale);
         const xrSession = renderer.xr.getSession();
         if (xrSession) {
-          for (const src of xrSession.inputSources) {
+          for (let idx = 0; idx < xrSession.inputSources.length; idx++) {
+            const src = xrSession.inputSources[idx]!;
             const gp = src.gamepad;
             if (!gp) continue;
-            if (src.handedness === "left") {
-              vrMoveStrafe = Math.abs(gp.axes[2] ?? 0) > 0.15 ? (gp.axes[2] ?? 0) : 0;
-              vrMoveForward = Math.abs(gp.axes[3] ?? 0) > 0.15 ? -(gp.axes[3] ?? 0) : 0;
-              if (gp.buttons[4]?.pressed) vrBtnA = true;
+            const isLeft = src.handedness === "left" || (src.handedness === "none" && idx === 1);
+            const axisX =
+              Math.abs(gp.axes[2] ?? 0) > 0.16
+                ? (gp.axes[2] ?? 0)
+                : Math.abs(gp.axes[0] ?? 0) > 0.16
+                  ? (gp.axes[0] ?? 0)
+                  : 0;
+            const axisY =
+              Math.abs(gp.axes[3] ?? 0) > 0.16
+                ? -(gp.axes[3] ?? 0)
+                : Math.abs(gp.axes[1] ?? 0) > 0.16
+                  ? -(gp.axes[1] ?? 0)
+                  : 0;
+
+            if (isLeft) {
+              vrMoveStrafe = axisX;
+              vrMoveForward = axisY;
+              if (gp.buttons[0]?.pressed) vrLeftTrigger = true;
+              if (gp.buttons[1]?.pressed) vrSqueeze = true;
+              if (gp.buttons[4]?.pressed) vrJumpPressed = true;
               if (gp.buttons[5]?.pressed) vrBtnB = true;
             } else {
-              vrTurnAxis = Math.abs(gp.axes[2] ?? 0) > 0.18 ? -(gp.axes[2] ?? 0) : 0;
-              if (gp.buttons[0]?.pressed) vrTriggerPressed = true;
-              else if (!src.handedness) vrTriggerPressed = false;
+              vrTurnAxis = Math.abs(axisX) > 0.18 ? -axisX : 0;
+              if (gp.buttons[0]?.pressed) vrGamepadTrigger = true;
               if (gp.buttons[1]?.pressed) vrSqueeze = true;
+              if (gp.buttons[3]?.pressed) vrJumpPressed = true;
               if (gp.buttons[4]?.pressed) vrBtnA = true;
               if (gp.buttons[5]?.pressed) vrBtnB = true;
             }
           }
         }
-        if (vrBtnA && !prevVrBtnA) {
+        if ((vrBtnA && !prevVrBtnA) || (vrLeftTrigger && !prevVrLeftTrigger)) {
           const idx = TOOL_CYCLE.indexOf(heldToolRef.current);
-          onHeldToolChangeRef.current(TOOL_CYCLE[(idx + 1) % TOOL_CYCLE.length]!);
+          const nextTool = TOOL_CYCLE[(idx + 1) % TOOL_CYCLE.length]!;
+          onHeldToolChangeRef.current(nextTool);
+          if (nextTool !== "dosimeter") {
+            onActivateMchsRef.current?.();
+          }
         }
         if (vrBtnB && !prevVrBtnB) {
           onToggleSirenRef.current();
@@ -985,10 +1129,17 @@ export function SiteAssemblyCanvas({
         if (vrSqueeze && !prevVrGrip) {
           handleContextActionE();
         }
+        if (vrJumpPressed && !prevVrJump && playerGrounded && mode !== "fire_truck") {
+          playerVelY = 5.4 * siteAnalysis.unitScale;
+          playerGrounded = false;
+        }
         prevVrBtnA = vrBtnA;
+        prevVrLeftTrigger = vrLeftTrigger;
         prevVrBtnB = vrBtnB;
         prevVrGrip = vrSqueeze;
+        prevVrJump = vrJumpPressed;
       }
+      const vrSprayTrigger = vrTriggerPressed || vrGamepadTrigger;
 
       if (siteAnalysis && activeSceneMode === "genplan") {
         const s = siteAnalysis.unitScale;
@@ -1051,7 +1202,10 @@ export function SiteAssemblyCanvas({
           const turnSpeed = 1.9;
           if (keys.has("ArrowLeft")) playerYaw += turnSpeed * dt;
           if (keys.has("ArrowRight")) playerYaw -= turnSpeed * dt;
-          if (vrTurnAxis !== 0) playerYaw += vrTurnAxis * turnSpeed * dt;
+          if (vrTurnAxis !== 0) {
+            playerYaw += vrTurnAxis * turnSpeed * dt;
+            vrYawOffset += vrTurnAxis * turnSpeed * dt;
+          }
 
           let forward = vrMoveForward;
           let strafe = vrMoveStrafe;
@@ -1084,10 +1238,11 @@ export function SiteAssemblyCanvas({
               ((_vrForward.z * forward + _vrRight.z * strafe) / norm) * walkSpeedUnits * dt;
 
             _desired.set(playerPos.x + vx, playerPos.y, playerPos.z + vz);
+            const collisionRadius = (playerPos.y > g + 5 * s ? 0.42 : 0.55) * s;
             const resolved = resolveHorizontalCollision(
               playerPos,
               _desired,
-              0.55 * s,
+              collisionRadius,
               s,
               raycastTargets.wallTargets,
               siteClamp,
@@ -1096,13 +1251,13 @@ export function SiteAssemblyCanvas({
             playerPos.z = resolved.z;
           }
 
-          // Vertical physics (Jump + gravity + surface raycast landing)
+          // Vertical physics (Jump + gravity + walkable floor/deck surface raycast landing)
           const groundYUnderFeet = sampleSurfaceY(
             playerPos.x,
             playerPos.z,
-            raycastTargets.groundTargets,
+            raycastTargets.walkableSurfaceTargets,
             g,
-            Math.max(3.0, playerPos.y + 0.8 * s),
+            playerPos.y + 0.9 * s,
           );
           if (!playerGrounded || playerPos.y > groundYUnderFeet + 0.01 * s || playerVelY > 0) {
             playerVelY -= 14.5 * s * dt;
@@ -1125,8 +1280,10 @@ export function SiteAssemblyCanvas({
 
           if (isVrPresenting) {
             cameraRig.position.copy(playerPos);
-            cameraRig.rotation.set(0, 0, 0);
+            cameraRig.rotation.set(0, vrYawOffset, 0);
+            cameraRig.scale.setScalar(s);
           } else if (!isSplitView) {
+            cameraRig.scale.setScalar(1);
             cameraRig.position.set(0, 0, 0);
             cameraRig.rotation.set(0, 0, 0);
             const eyeY = playerPos.y + 1.65 * s;
@@ -1143,7 +1300,7 @@ export function SiteAssemblyCanvas({
         // --- B. Fire Truck Driving & Roof Water Monitor ---
         const truckHoseActive =
           (mode === "fire_truck" &&
-            (keys.has("Space") || keys.has("KeyF") || (isVrPresenting && vrTriggerPressed))) ||
+            (keys.has("Space") || keys.has("KeyF") || (isVrPresenting && vrSprayTrigger))) ||
           (mode === "fire_truck" && waterSprayManualRef.current);
 
         if (mode === "fire_truck") {
@@ -1189,7 +1346,10 @@ export function SiteAssemblyCanvas({
 
           if (isVrPresenting) {
             cameraRig.position.set(truckPos.x, truckPos.y + 1.15 * s, truckPos.z);
+            cameraRig.rotation.set(0, truckYaw + Math.PI, 0);
+            cameraRig.scale.setScalar(s);
           } else if (!isSplitView) {
+            cameraRig.scale.setScalar(1);
             cameraRig.position.set(0, 0, 0);
             _camOffset.set(
               truckPos.x - Math.sin(truckYaw) * 16 * s,
@@ -1285,7 +1445,7 @@ export function SiteAssemblyCanvas({
         // --- C. Player Handheld Tools (Synchronized with HUD Water/Foam Buttons + [F] + VR Trigger) ---
         const keyOrVrTrigger =
           (mode === "first_person" && keys.has("KeyF")) ||
-          (isVrPresenting && mode !== "fire_truck" && vrTriggerPressed);
+          (isVrPresenting && mode !== "fire_truck" && vrSprayTrigger);
 
         const handExtActive =
           foamSprayManualRef.current || (keyOrVrTrigger && currentTool === "extinguisher");
@@ -1522,6 +1682,7 @@ export function SiteAssemblyCanvas({
               nearestFireDistM !== null ? Math.round(nearestFireDistM) : null,
             vrSupported,
             vrActive: isVrPresenting,
+            vrSecureContext,
             isGrounded: playerGrounded,
           });
         }

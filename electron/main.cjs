@@ -1,12 +1,25 @@
 // main.cjs — Electron-обёртка AURA-RAD.
 // Запускает Nitro-сервер (.output/server/index.mjs) в отдельном процессе и открывает окно на нём.
-const { app, BrowserWindow, utilityProcess, shell, dialog } = require("electron");
+const { app, BrowserWindow, utilityProcess, shell, dialog, session } = require("electron");
 const path = require("path");
 const net = require("net");
 
 let mainWindow = null;
 let serverProcess = null;
 let port = 4173;
+
+// Включение WebXR / OpenXR / WebGL в Chromium для работы с VR-шлемами и контроллерами
+try {
+  app.commandLine.appendSwitch(
+    "enable-features",
+    "WebXR,OpenXR,WebXRIncubations,WebXROrientationSensorDevice",
+  );
+  app.commandLine.appendSwitch("enable-webgl");
+  app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+} catch (err) {
+  console.warn("[Electron] Failed to append WebXR/GPU switches:", err);
+}
 
 // Только одна копия приложения
 if (!app.requestSingleInstanceLock()) {
@@ -17,6 +30,16 @@ app.on("second-instance", () => {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   }
+});
+
+// Разрешаем локальный самоподписанный HTTPS (dev:https / localhost) без блокировки WebXR
+app.on("certificate-error", (event, _webContents, targetUrl, _error, _certificate, callback) => {
+  if (targetUrl.startsWith("https://127.0.0.1") || targetUrl.startsWith("https://localhost")) {
+    event.preventDefault();
+    callback(true);
+    return;
+  }
+  callback(false);
 });
 
 // В упакованном виде .output лежит в resources (extraResources), в разработке — в корне проекта
@@ -78,19 +101,39 @@ async function waitForServer(url, attempts = 150) {
   return false;
 }
 
-async function createWindow() {
-  port = await findFreePort(port);
-  startServer();
+function configureXrPermissions() {
+  try {
+    const ses = session.defaultSession;
+    const allowedPerms = new Set(["fullscreen", "pointerLock", "media", "sensors", "xr", "webxr"]);
+    ses.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(allowedPerms.has(permission));
+    });
+    ses.setPermissionCheckHandler((_wc, permission) => {
+      return allowedPerms.has(permission);
+    });
+  } catch (err) {
+    console.warn("[Electron] Failed to configure XR permissions:", err);
+  }
+}
 
-  const url = `http://127.0.0.1:${port}`;
-  if (!(await waitForServer(url))) {
-    dialog.showErrorBox(
-      "AURA-RAD",
-      "Не удалось запустить внутренний сервер.\nПроверьте, что папка resources\\.output на месте.",
-    );
-    stopServer();
-    app.quit();
-    return;
+async function createWindow() {
+  configureXrPermissions();
+
+  const customUrl = process.env.AURA_APP_URL;
+  let url = customUrl;
+  if (!url) {
+    port = await findFreePort(port);
+    startServer();
+    url = `http://127.0.0.1:${port}`;
+    if (!(await waitForServer(url))) {
+      dialog.showErrorBox(
+        "AURA-RAD",
+        "Не удалось запустить внутренний сервер.\nПроверьте, что папка resources\\.output на месте.",
+      );
+      stopServer();
+      app.quit();
+      return;
+    }
   }
 
   mainWindow = new BrowserWindow({
@@ -100,7 +143,12 @@ async function createWindow() {
     minHeight: 700,
     title: "AURA-RAD",
     autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webgl: true,
+    },
   });
 
   // Внешние ссылки — в системном браузере, а не внутри приложения

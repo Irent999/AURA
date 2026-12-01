@@ -10,25 +10,37 @@ const _horizRaycaster = new THREE.Raycaster();
 
 /**
  * Dynamically samples surface elevation (Y) at world (x, z) using downward Raycaster
- * against ground pads and structure decks. Always returns a finite height.
+ * against ground pads and walkable building decks.
+ * When `rayStartY` is close to the player's current elevation, selects the highest hit below `rayStartY`
+ * so elevated reactor/turbine decks stay solid without snapping to overhead roofs.
  */
 export function sampleSurfaceY(
   x: number,
   z: number,
-  groundTargets: THREE.Object3D[],
+  targets: THREE.Object3D[],
   fallbackY: number,
   rayStartY = 3.0,
 ): number {
-  if (groundTargets.length === 0) return fallbackY;
+  if (targets.length === 0) return fallbackY;
 
   _downRayOrigin.set(x, rayStartY, z);
   _downRaycaster.set(_downRayOrigin, _downRayDir);
   _downRaycaster.near = 0;
-  _downRaycaster.far = rayStartY - fallbackY + 4.0;
+  _downRaycaster.far = Math.max(0.5, rayStartY - fallbackY + 4.0);
 
-  const hits = _downRaycaster.intersectObjects(groundTargets, false);
+  const hits = _downRaycaster.intersectObjects(targets, false);
   if (hits.length > 0) {
-    // Prefer hit nearest expected site ground level if multiple layers overlap
+    // If raycast was cast from just above player's feet (< 1.5 scene units), pick the highest valid surface right under feet
+    if (rayStartY < 1.5) {
+      for (let i = 0; i < hits.length; i++) {
+        const y = hits[i]!.point.y;
+        if (y >= fallbackY - 0.05 && y <= rayStartY) {
+          return y;
+        }
+      }
+    }
+
+    // Otherwise prefer hit nearest expected ground level
     let bestY = hits[0]!.point.y;
     let bestDist = Math.abs(bestY - fallbackY);
     for (let i = 1; i < hits.length; i++) {
@@ -42,6 +54,79 @@ export function sampleSurfaceY(
     return bestY;
   }
   return fallbackY;
+}
+
+const ANCHOR_PROBE_OFFSETS: readonly [number, number][] = [
+  [0, 0],
+  [0.025, 0],
+  [-0.025, 0],
+  [0, 0.025],
+  [0, -0.025],
+];
+
+/**
+ * Samples the exact geometric Y coordinate on a target building or internal equipment mesh via Raycaster,
+ * preventing fire/smoke/explosion rigs from floating above roofs, domes, or vent stacks.
+ */
+export function sampleBuildingAnchorY(
+  x: number,
+  z: number,
+  targetMeshes: THREE.Object3D[] | undefined,
+  fallbackY: number,
+  unitScale: number,
+  mode: "ground" | "roof" | "interior_exact" = "roof",
+  expectedElevationY?: number,
+): number {
+  if (!targetMeshes || targetMeshes.length === 0) {
+    return expectedElevationY ?? fallbackY;
+  }
+
+  if (mode === "interior_exact" && expectedElevationY !== undefined) {
+    // Raycast from just above expected internal equipment level to seat directly onto the equipment surface
+    const rayTop = expectedElevationY + 8 * unitScale;
+    let bestInteriorY: number | null = null;
+    for (const [ox, oz] of ANCHOR_PROBE_OFFSETS) {
+      _downRayOrigin.set(x + ox, rayTop, z + oz);
+      _downRaycaster.set(_downRayOrigin, _downRayDir);
+      _downRaycaster.near = 0;
+      _downRaycaster.far = rayTop - fallbackY + 0.5;
+      const hits = _downRaycaster.intersectObjects(targetMeshes, false);
+      if (hits.length > 0) {
+        const hitY = hits[0]!.point.y;
+        if (
+          hitY >= fallbackY + 2 * unitScale &&
+          (bestInteriorY === null ||
+            Math.abs(hitY - expectedElevationY) < Math.abs(bestInteriorY - expectedElevationY))
+        ) {
+          bestInteriorY = hitY;
+        }
+      }
+    }
+    return bestInteriorY !== null ? bestInteriorY - 0.5 * unitScale : expectedElevationY;
+  }
+
+  // Roof / top-surface mode: find highest real geometry triangle hit on the target structure
+  let highestHitY: number | null = null;
+  for (const [ox, oz] of ANCHOR_PROBE_OFFSETS) {
+    _downRayOrigin.set(x + ox, 3.0, z + oz);
+    _downRaycaster.set(_downRayOrigin, _downRayDir);
+    _downRaycaster.near = 0;
+    _downRaycaster.far = 3.5;
+    const hits = _downRaycaster.intersectObjects(targetMeshes, false);
+    if (hits.length > 0) {
+      const y = hits[0]!.point.y;
+      if (highestHitY === null || y > highestHitY) {
+        highestHitY = y;
+      }
+    }
+  }
+
+  if (highestHitY !== null) {
+    // Seat slightly (0.45m) into roof surface so flames sit firmly on geometry without any visible gap
+    return Math.max(fallbackY, highestHitY - 0.45 * unitScale);
+  }
+
+  return expectedElevationY ?? fallbackY;
 }
 
 const COLLISION_ANGLES_RAD = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];

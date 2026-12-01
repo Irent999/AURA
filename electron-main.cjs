@@ -1,16 +1,38 @@
-const { app, BrowserWindow, utilityProcess } = require("electron");
+const { app, BrowserWindow, utilityProcess, shell, dialog, session } = require("electron");
 const path = require("path");
-
-const PORT = 4173;
+const net = require("net");
 
 let mainWindow = null;
 let serverProcess = null;
+let port = 4173;
+
+// Enable WebXR / OpenXR / WebGL flags safely before app.whenReady()
+try {
+  app.commandLine.appendSwitch(
+    "enable-features",
+    "WebXR,OpenXR,WebXRIncubations,WebXROrientationSensorDevice",
+  );
+  app.commandLine.appendSwitch("enable-webgl");
+  app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+} catch (err) {
+  console.warn("[Electron] Failed to append WebXR/GPU switches:", err);
+}
+
+// Trust localhost/127.0.0.1 self-signed HTTPS certs when running VR dev:https
+app.on("certificate-error", (event, _webContents, targetUrl, _error, _certificate, callback) => {
+  if (targetUrl.startsWith("https://127.0.0.1") || targetUrl.startsWith("https://localhost")) {
+    event.preventDefault();
+    callback(true);
+    return;
+  }
+  callback(false);
+});
 
 function getAppRoot() {
   if (app.isPackaged) {
     return process.resourcesPath;
   }
-
   return app.getAppPath();
 }
 
@@ -18,18 +40,31 @@ function getServerPath() {
   return path.join(getAppRoot(), ".output", "server", "index.mjs");
 }
 
+function findFreePort(preferred) {
+  return new Promise((resolve) => {
+    const tryListen = (p) => {
+      const srv = net.createServer();
+      srv.once("error", () => (p === 0 ? resolve(preferred) : tryListen(0)));
+      srv.once("listening", () => {
+        const { port: got } = srv.address();
+        srv.close(() => resolve(got));
+      });
+      srv.listen(p, "127.0.0.1");
+    };
+    tryListen(preferred);
+  });
+}
+
 function startServer() {
   const serverPath = getServerPath();
-
-  console.log("Starting Nitro server:");
-  console.log(serverPath);
+  console.log("Starting Nitro server:", serverPath, "port", port);
 
   serverProcess = utilityProcess.fork(serverPath, [], {
     cwd: getAppRoot(),
     env: {
       ...process.env,
       NODE_ENV: "production",
-      PORT: String(PORT),
+      PORT: String(port),
       HOST: "127.0.0.1",
     },
     stdio: "pipe",
@@ -38,103 +73,107 @@ function startServer() {
   serverProcess.stdout.on("data", (data) => {
     console.log(`[Nitro] ${data.toString()}`);
   });
-
   serverProcess.stderr.on("data", (data) => {
     console.error(`[Nitro] ${data.toString()}`);
   });
-
-  serverProcess.on("spawn", () => {
-    console.log("Nitro process started.");
-  });
-
   serverProcess.on("exit", (code) => {
     console.log(`Nitro process exited with code ${code}`);
   });
 }
 
-async function waitForServer(url, attempts = 100) {
+function stopServer() {
+  if (serverProcess) {
+    serverProcess.kill();
+    serverProcess = null;
+  }
+}
+
+async function waitForServer(url, attempts = 120) {
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await fetch(url);
-
       if (response.status < 500) {
         return true;
       }
     } catch {
       // Server is still starting.
     }
-
     await new Promise((resolve) => {
       setTimeout(resolve, 200);
     });
   }
-
   return false;
 }
 
-async function createWindow() {
-  console.log("CREATE WINDOW: starting");
-
-  startServer();
-
-  console.log("CREATE WINDOW: waiting for Nitro");
-
-  const serverReady = await waitForServer(`http://127.0.0.1:${PORT}`);
-
-  console.log("CREATE WINDOW: serverReady =", serverReady);
-
-  if (!serverReady) {
-    console.error("Nitro server did not start.");
-    app.quit();
-    return;
+function configureXrPermissions() {
+  try {
+    const ses = session.defaultSession;
+    const allowedPerms = new Set(["fullscreen", "pointerLock", "media", "sensors", "xr", "webxr"]);
+    ses.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(allowedPerms.has(permission));
+    });
+    ses.setPermissionCheckHandler((_wc, permission) => {
+      return allowedPerms.has(permission);
+    });
+  } catch (err) {
+    console.warn("[Electron] Failed to configure XR permissions:", err);
   }
+}
 
-  console.log("CREATE WINDOW: creating BrowserWindow");
+async function createWindow() {
+  configureXrPermissions();
+
+  const customUrl = process.env.AURA_APP_URL;
+  let url = customUrl;
+  if (!url) {
+    port = await findFreePort(port);
+    startServer();
+    url = `http://127.0.0.1:${port}`;
+    const serverReady = await waitForServer(url);
+    if (!serverReady) {
+      dialog.showErrorBox("AURA-RAD", "Не удалось запустить внутренний сервер.");
+      stopServer();
+      app.quit();
+      return;
+    }
+  }
 
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1100,
     minHeight: 700,
-
+    title: "AURA-RAD",
+    autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webgl: true,
     },
   });
 
-  console.log("CREATE WINDOW: BrowserWindow created");
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//i.test(target)) shell.openExternal(target);
+    return { action: "deny" };
+  });
 
   mainWindow.on("closed", () => {
-    console.log("CREATE WINDOW: window closed");
     mainWindow = null;
   });
 
-  mainWindow.webContents.on("did-start-loading", () => {
-    console.log("WEB: did-start-loading");
+  mainWindow.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, validatedURL) => {
+      console.error("WEB: did-fail-load:", errorCode, errorDescription, validatedURL);
+    },
+  );
+
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    console.error("WEB: render-process-gone:", details);
   });
 
-  mainWindow.webContents.on("did-finish-load", () => {
-    console.log("WEB: did-finish-load");
-  });
-
-  mainWindow.webContents.on("did-fail-load", (event, errorCode, errorDescription, validatedURL) => {
-    console.error("WEB: did-fail-load");
-    console.error("errorCode:", errorCode);
-    console.error("description:", errorDescription);
-    console.error("URL:", validatedURL);
-  });
-
-  mainWindow.webContents.on("render-process-gone", (event, details) => {
-    console.error("WEB: render-process-gone");
-    console.error(details);
-  });
-
-  console.log("CREATE WINDOW: loading URL");
-
-  await mainWindow.loadURL(`http://127.0.0.1:${PORT}`);
-
-  console.log("CREATE WINDOW: loadURL completed");
+  await mainWindow.loadURL(url);
 
   if (!app.isPackaged) {
     mainWindow.webContents.openDevTools();
@@ -145,27 +184,18 @@ app.whenReady().then(async () => {
   try {
     await createWindow();
   } catch (error) {
-    console.error("Failed to start application:");
-    console.error(error);
-
+    console.error("Failed to start application:", error);
+    dialog.showErrorBox("AURA-RAD", String(error && error.message ? error.message : error));
+    stopServer();
     app.quit();
   }
 });
 
 app.on("window-all-closed", () => {
-  if (serverProcess) {
-    serverProcess.kill();
-    serverProcess = null;
-  }
-
+  stopServer();
   if (process.platform !== "darwin") {
     app.quit();
   }
 });
 
-app.on("before-quit", () => {
-  if (serverProcess) {
-    serverProcess.kill();
-    serverProcess = null;
-  }
-});
+app.on("before-quit", stopServer);

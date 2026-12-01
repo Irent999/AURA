@@ -10,12 +10,13 @@ export type SectionCutOrientation = "off" | "horizontal" | "vertical";
 
 export type SiteZoneId =
   | "center_plaza"
+  | "reactor_1"
   | "turbine_hall_1"
   | "turbine_hall_2"
-  | "turbine_cutaway"
-  | "reactor_1"
+  | "oru_switchyard"
   | "cooling_towers"
-  | "kpp_exit";
+  | "kpp_exit"
+  | "turbine_cutaway";
 
 export type PlumeVisualBehavior = "continuous" | "puff" | "acute" | "chronic";
 
@@ -42,6 +43,7 @@ export interface SiteAnchors {
   reactor2: Vec3Tuple;
   switchgear1: Vec3Tuple;
   switchgear2: Vec3Tuple;
+  oruSwitchyard: Vec3Tuple;
   coolingTowers: Vec3Tuple;
   ventStack1: Vec3Tuple;
   kppExitMain: Vec3Tuple;
@@ -51,10 +53,12 @@ export interface SiteAnchors {
   auxBuilding1: Vec3Tuple;
   auxBuilding2: Vec3Tuple;
   reactor1Bounds: SiteBoundingBoxInfo;
+  reactor1CoreBounds: SiteBoundingBoxInfo;
   reactor2Bounds: SiteBoundingBoxInfo;
   turbine1Bounds: SiteBoundingBoxInfo;
   turbine2Bounds: SiteBoundingBoxInfo;
   ventStack1Bounds: SiteBoundingBoxInfo;
+  oruBounds: SiteBoundingBoxInfo;
 }
 
 export interface SiteMetricsAnalysis {
@@ -77,8 +81,12 @@ export interface FireHotspotSpec {
   id: string;
   label: string;
   position: Vec3Tuple;
-  /** Optional vertical height offset in meters (e.g. inside turbine/reactor or on roof/stack) */
+  /** Optional vertical height offset in meters */
   elevationMeters?: number;
+  /** Target CAD building prefix (e.g. "CAD 017", "CAD 080") for exact Raycaster Y-anchoring */
+  targetCadPrefix?: string;
+  /** Whether hotspot snaps via Raycaster onto roof/dome or sits inside compartment equipment */
+  anchorMode?: "ground" | "roof" | "interior_exact";
   /** Radius in real meters */
   radiusMeters: number;
   /** Initial fire intensity 0..1 */
@@ -176,10 +184,13 @@ export interface SimulationHudSnapshot {
   distanceToNearestFireMeters: number | null;
   vrSupported: boolean;
   vrActive: boolean;
+  vrSecureContext: boolean;
   isGrounded: boolean;
 }
 
 export interface RaycastTargets {
   groundTargets: THREE.Object3D[];
   wallTargets: THREE.Object3D[];
+  walkableSurfaceTargets: THREE.Object3D[];
+  buildingMeshes: Record<string, THREE.Object3D[]>;
 }

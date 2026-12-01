@@ -43,9 +43,10 @@ interface SiteAssemblyModalProps {
 
 const ZONE_ORDER: SiteZoneId[] = [
   "center_plaza",
+  "reactor_1",
   "turbine_hall_1",
   "turbine_hall_2",
-  "reactor_1",
+  "oru_switchyard",
   "cooling_towers",
   "kpp_exit",
 ];
@@ -74,7 +75,9 @@ export function SiteAssemblyModal({
   const [controlMode, setControlMode] = useState<ViewControlMode>(
     initialMchsActive ? "fire_truck" : "orbit",
   );
-  const [heldTool, setHeldTool] = useState<HeldToolId>("extinguisher");
+  const [heldTool, setHeldTool] = useState<HeldToolId>(
+    initialMchsActive ? "extinguisher" : "dosimeter",
+  );
   const [activeZone, setActiveZone] = useState<SiteZoneId>("turbine_hall_1");
   const [zoneJumpNonce, setZoneJumpNonce] = useState(0);
   const [resetNonce, setResetNonce] = useState(0);
@@ -109,7 +112,7 @@ export function SiteAssemblyModal({
     setScenarioId(initialScenarioId);
     setMchsActive(initialMchsActive);
     setControlMode(initialMchsActive ? "fire_truck" : "orbit");
-    setHeldTool("extinguisher");
+    setHeldTool(initialMchsActive ? "extinguisher" : "dosimeter");
     if (initialMchsActive) {
       setSirenActive(true);
     }
@@ -146,7 +149,6 @@ export function SiteAssemblyModal({
     const matched = scenarios.find((s) => s.id === nextId);
     if (matched) {
       setActiveZone(matched.focusZone);
-      setZoneJumpNonce((n) => n + 1);
     }
     setResetNonce((n) => n + 1);
   };
@@ -156,13 +158,16 @@ export function SiteAssemblyModal({
     setMchsActive(next);
     if (next) {
       setSplitReactorView(false);
-      setControlMode("fire_truck");
-      setSirenActive(true);
+      if (heldTool === "dosimeter") {
+        setHeldTool("extinguisher");
+      }
     } else {
       setSirenActive(false);
       setWaterSprayManual(false);
       setFoamSprayManual(false);
-      setControlMode("orbit");
+      if (controlMode === "fire_truck") {
+        setControlMode("orbit");
+      }
     }
   };
 
@@ -170,6 +175,9 @@ export function SiteAssemblyModal({
     (tool: HeldToolId) => {
       setHeldTool(tool);
       setSplitReactorView(false);
+      if (tool !== "dosimeter") {
+        setMchsActive(true);
+      }
       if (tool !== "extinguisher") {
         setFoamSprayManual(false);
       }
@@ -187,7 +195,8 @@ export function SiteAssemblyModal({
     setSplitReactorView(false);
     setActiveZone(zone);
     setZoneJumpNonce((n) => n + 1);
-    if (controlMode !== "orbit") {
+    // Keep "Прогулка" active so selecting Reactor / Turbine Hall / ORU teleports the walking player directly there
+    if (controlMode === "fire_truck") {
       setControlMode("orbit");
     }
   };
@@ -282,13 +291,16 @@ export function SiteAssemblyModal({
 
   const contextHint =
     vrNotice ??
-    hud?.contextActionLabel ??
     (controlMode === "fire_truck"
-      ? "WASD — езда · E — выйти к рукаву · H — сирена · Space/F — лафетный ствол"
+      ? (hud?.contextActionLabel ??
+        "WASD — езда · E — выйти к рукаву · H — сирена · Space/F — лафетный ствол")
       : controlMode === "first_person"
-        ? hud?.hoseConnected
-          ? `Рукав ${hud.hoseLengthMeters}/95 м · WASD — шаг · Space — прыжок · F — подача`
-          : "WASD — шаг · Space — прыжок · E — АЦ-40/рукав · F — подача"
+        ? (hud?.contextActionLabel ??
+          (mchsActive && hud?.hoseConnected
+            ? `Рукав ${hud.hoseLengthMeters}/95 м · WASD — шаг · Space — прыжок · F — подача`
+            : mchsActive
+              ? "WASD — шаг · Space — прыжок · E — АЦ-40/рукав · F — подача"
+              : "WASD — шаг · Мышь (удерживая ЛКМ) — обзор · Space — прыжок · Выберите зону для перехода"))
         : null);
 
   const waterActive = Boolean(waterSprayManual || hud?.truckHoseActive || hud?.hoseStreamActive);
@@ -321,6 +333,7 @@ export function SiteAssemblyModal({
         onControlModeChange={setControlMode}
         onHeldToolChange={setHeldTool}
         onToggleSiren={() => setSirenActive((s) => !s)}
+        onActivateMchs={() => setMchsActive(true)}
         onVrStatusNotice={setVrNotice}
         onAnalysisReady={handleAnalysisReady}
         onHudUpdate={setHud}
@@ -478,8 +491,8 @@ export function SiteAssemblyModal({
             </div>
           )}
 
-          {/* Upper Held-Tool & Synchronized Spray Strip */}
-          {controlMode !== "fire_truck" && (
+          {/* Upper MCHS Held-Tool & Synchronized Spray Strip (revealed via МЧС) */}
+          {mchsActive && controlMode !== "fire_truck" && (
             <div
               className="flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg border"
               style={{
@@ -607,7 +620,9 @@ export function SiteAssemblyModal({
                 [
                   { id: "orbit", label: "Обзор", icon: Orbit },
                   { id: "first_person", label: "Прогулка", icon: Footprints },
-                  { id: "fire_truck", label: "АЦ-40", icon: Car },
+                  ...(mchsActive
+                    ? ([{ id: "fire_truck", label: "АЦ-40", icon: Car }] as const)
+                    : []),
                 ] as const
               ).map((m) => {
                 const Icon = m.icon;
@@ -675,7 +690,7 @@ export function SiteAssemblyModal({
               Реактор (2 части)
             </button>
 
-            {/* MCHS Button */}
+            {/* MCHS Button — expands firefighting tools, AC-40, siren & counters */}
             <button
               type="button"
               onClick={handleToggleMchs}
@@ -684,54 +699,56 @@ export function SiteAssemblyModal({
                   ? "bg-rose-600 text-white border-rose-400"
                   : "bg-rose-950/80 text-rose-200 border-rose-500/50 hover:bg-rose-900"
               }`}
-              title="Режим реагирования МЧС (E — посадка/выход)"
+              title="Раскрыть инструменты МЧС (огнетушитель, рукав, АЦ-40, сирена)"
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               МЧС
             </button>
 
-            {/* Concise Status Counters */}
-            <span className="px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap">
-              Тушение {hud?.extinguishProgressPct ?? 0}%
-            </span>
-            <span className="px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap">
-              Эвакуация {hud ? `${hud.evacuatedNpcs}/${hud.totalNpcs}` : "0/0"}
-            </span>
+            {/* MCHS-Only Status Counters, Siren & AC-40 Roof Monitor */}
+            {mchsActive && (
+              <>
+                <span className="px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                  Тушение {hud?.extinguishProgressPct ?? 0}%
+                </span>
+                <span className="px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                  Эвакуация {hud ? `${hud.evacuatedNpcs}/${hud.totalNpcs}` : "0/0"}
+                </span>
 
-            {/* Siren [H] */}
-            <button
-              type="button"
-              onClick={() => setSirenActive((s) => !s)}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
-                sirenActive
-                  ? "bg-blue-600/35 text-blue-200 border-blue-400"
-                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-blue-500/50"
-              }`}
-              title="Сирена АЦ-40 (клавиша H)"
-            >
-              {sirenActive ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden sm:inline">Сирена</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setSirenActive((s) => !s)}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    sirenActive
+                      ? "bg-blue-600/35 text-blue-200 border-blue-400"
+                      : "bg-slate-900 text-slate-300 border-slate-700 hover:border-blue-500/50"
+                  }`}
+                  title="Сирена АЦ-40 (клавиша H)"
+                >
+                  {sirenActive ? (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Сирена</span>
+                </button>
 
-            {/* Direct Water Spray button when driving AC-40 */}
-            {controlMode === "fire_truck" && (
-              <button
-                type="button"
-                onClick={handleToggleWaterSpray}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
-                  waterActive
-                    ? "bg-sky-600/40 text-sky-200 border-sky-400"
-                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
-                }`}
-                title="Лафетный ствол АЦ-40 (Space или F)"
-              >
-                <Droplets className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Подача воды</span>
-              </button>
+                {controlMode === "fire_truck" && (
+                  <button
+                    type="button"
+                    onClick={handleToggleWaterSpray}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors ${
+                      waterActive
+                        ? "bg-sky-600/40 text-sky-200 border-sky-400"
+                        : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
+                    }`}
+                    title="Лафетный ствол АЦ-40 (Space или F)"
+                  >
+                    <Droplets className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Подача воды</span>
+                  </button>
+                )}
+              </>
             )}
 
             <button
@@ -751,7 +768,13 @@ export function SiteAssemblyModal({
                   ? "bg-cyan-600 text-white border-cyan-400"
                   : "bg-slate-900 text-slate-200 border-slate-600 hover:border-cyan-400"
               }`}
-              title="Вход / выход в WebXR VR-режим"
+              title={
+                hud?.vrSecureContext === false
+                  ? "Для WebXR требуется HTTPS (npm run dev:https) или localhost"
+                  : hud?.vrSupported
+                    ? "Вход / выход в WebXR VR-режим"
+                    : "WebXR VR (подключите шлем OpenXR / Quest Link)"
+              }
             >
               <Glasses className="w-3.5 h-3.5" />
               {hud?.vrActive ? "Выйти из VR" : "Войти в VR"}
