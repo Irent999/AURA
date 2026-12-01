@@ -259,8 +259,10 @@ async function fetchOpenMeteoHistory(
 
 async function handleMeteoApi(url: URL): Promise<Response> {
   const mode = url.searchParams.get("mode") ?? "current";
-  const lat = Number(url.searchParams.get("lat") ?? "40.7084");
-  const lon = Number(url.searchParams.get("lon") ?? "67.1584");
+  const rawLat = (url.searchParams.get("lat") ?? "40.584").replace(/,/g, ".");
+  const rawLon = (url.searchParams.get("lon") ?? "67.351").replace(/,/g, ".");
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
   const refresh = url.searchParams.get("refresh") === "1";
 
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {

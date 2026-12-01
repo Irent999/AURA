@@ -40,6 +40,7 @@ import {
   calculateTransportVector,
   estimatePasquillStability,
 } from "../lib/meteoService";
+import { parseCoordinateInput, formatCoordinateValue } from "../lib/coordinates";
 import { PlumeVisualization } from "./PlumeVisualization";
 import { DoseChartView } from "./DoseChartView";
 import { WindRoseView } from "./WindRoseView";
@@ -96,12 +97,35 @@ export function PlumeModeler({ input, setInput, result, onRunCalculation }: Plum
   );
   const lastCommittedDistancesRef = useRef<number[]>(input.distances);
 
+  const [rawLatInput, setRawLatInput] = useState<string>(() =>
+    formatCoordinateValue(input.sourceTerm.latitude),
+  );
+  const [rawLonInput, setRawLonInput] = useState<string>(() =>
+    formatCoordinateValue(input.sourceTerm.longitude),
+  );
+  const lastCommittedLatRef = useRef<number>(input.sourceTerm.latitude);
+  const lastCommittedLonRef = useRef<number>(input.sourceTerm.longitude);
+
   useEffect(() => {
     if (!areNumberArraysEqual(input.distances, lastCommittedDistancesRef.current)) {
       lastCommittedDistancesRef.current = input.distances;
       setRawDistancesInput(input.distances.slice(0, MAX_RECEPTOR_DISTANCES).join(", "));
     }
   }, [input.distances]);
+
+  useEffect(() => {
+    if (input.sourceTerm.latitude !== lastCommittedLatRef.current) {
+      lastCommittedLatRef.current = input.sourceTerm.latitude;
+      setRawLatInput(formatCoordinateValue(input.sourceTerm.latitude));
+    }
+  }, [input.sourceTerm.latitude]);
+
+  useEffect(() => {
+    if (input.sourceTerm.longitude !== lastCommittedLonRef.current) {
+      lastCommittedLonRef.current = input.sourceTerm.longitude;
+      setRawLonInput(formatCoordinateValue(input.sourceTerm.longitude));
+    }
+  }, [input.sourceTerm.longitude]);
 
   const parsedDistances = parseDistancesInput(rawDistancesInput);
 
@@ -466,28 +490,58 @@ export function PlumeModeler({ input, setInput, result, onRunCalculation }: Plum
             <div className="grid grid-cols-2 gap-2">
               <Field label="Latitude (°)">
                 <input
-                  type="number"
-                  className="input-field"
-                  value={input.sourceTerm.latitude}
-                  onChange={(e) =>
-                    update("sourceTerm", "latitude", parseFloat(e.target.value) || 0)
-                  }
-                  step="0.0001"
-                  min="-90"
-                  max="90"
+                  type="text"
+                  inputMode="decimal"
+                  className="input-field font-mono tabular-nums"
+                  placeholder="40.584"
+                  value={rawLatInput}
+                  onChange={(e) => {
+                    const nextRaw = e.target.value;
+                    setRawLatInput(nextRaw);
+                    const parsed = parseCoordinateInput(nextRaw, -90, 90);
+                    if (parsed !== null) {
+                      lastCommittedLatRef.current = parsed;
+                      update("sourceTerm", "latitude", parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = parseCoordinateInput(rawLatInput, -90, 90);
+                    if (parsed !== null) {
+                      lastCommittedLatRef.current = parsed;
+                      update("sourceTerm", "latitude", parsed);
+                      setRawLatInput(formatCoordinateValue(parsed));
+                    } else {
+                      setRawLatInput(formatCoordinateValue(input.sourceTerm.latitude));
+                    }
+                  }}
                 />
               </Field>
               <Field label="Longitude (°)">
                 <input
-                  type="number"
-                  className="input-field"
-                  value={input.sourceTerm.longitude}
-                  onChange={(e) =>
-                    update("sourceTerm", "longitude", parseFloat(e.target.value) || 0)
-                  }
-                  step="0.0001"
-                  min="-180"
-                  max="180"
+                  type="text"
+                  inputMode="decimal"
+                  className="input-field font-mono tabular-nums"
+                  placeholder="67.351"
+                  value={rawLonInput}
+                  onChange={(e) => {
+                    const nextRaw = e.target.value;
+                    setRawLonInput(nextRaw);
+                    const parsed = parseCoordinateInput(nextRaw, -180, 180);
+                    if (parsed !== null) {
+                      lastCommittedLonRef.current = parsed;
+                      update("sourceTerm", "longitude", parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = parseCoordinateInput(rawLonInput, -180, 180);
+                    if (parsed !== null) {
+                      lastCommittedLonRef.current = parsed;
+                      update("sourceTerm", "longitude", parsed);
+                      setRawLonInput(formatCoordinateValue(parsed));
+                    } else {
+                      setRawLonInput(formatCoordinateValue(input.sourceTerm.longitude));
+                    }
+                  }}
                 />
               </Field>
             </div>

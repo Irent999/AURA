@@ -1,4 +1,4 @@
-import { Atom, LayoutDashboard, Wind, BookOpen, History, Radiation, Boxes } from "lucide-react";
+import { Atom, LayoutDashboard, Wind, BookOpen, History, Radiation } from "lucide-react";
 import type { ViewName } from "../App";
 
 interface SidebarProps {
@@ -9,7 +9,6 @@ interface SidebarProps {
 const NAV_ITEMS: { id: ViewName; label: string; icon: typeof Atom; description: string }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, description: "Overview & status" },
   { id: "modeler", label: "Plume Modeler", icon: Wind, description: "Dispersion calculations" },
-  { id: "plume3d", label: "3D Plume Simulator", icon: Boxes, description: "Three.js WebGL model" },
   { id: "isotopes", label: "Isotope Library", icon: BookOpen, description: "Radiological data" },
   { id: "history", label: "History", icon: History, description: "Calculation log" },
 ];

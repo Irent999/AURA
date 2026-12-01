@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -8,7 +8,9 @@ import {
   CircleMarker,
   useMap,
 } from "react-leaflet";
+import { Boxes } from "lucide-react";
 import { HeatmapLayer } from "./HeatmapLayer";
+import { SiteMini3DMarker, SiteAssemblyModal } from "../../renderer/simulation/site3d";
 import type { DispersionResult } from "../lib/types";
 import {
   formatDistance,
@@ -57,6 +59,7 @@ function MapResizer() {
 }
 
 export function PlumeVisualization({ result }: PlumeVisualizationProps) {
+  const [isSiteModalOpen, setIsSiteModalOpen] = useState(false);
   const geoFootprint = result.geoFootprint;
   const isodoseContours = result.isodoseContours ?? [];
   const lat0 = result.input.sourceTerm.latitude;
@@ -124,7 +127,7 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
           <h3 className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
             Plume Footprint — Изолинии и карта заражения (1:1)
           </h3>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {DOSE_LEGEND.map((c) => (
               <div key={c.label} className="flex items-center gap-1.5">
                 <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: c.color }} />
@@ -136,11 +139,24 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
                 </span>
               </div>
             ))}
+            <button
+              type="button"
+              onClick={() => setIsSiteModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors hover:bg-cyan-500/10"
+              style={{
+                borderColor: "rgba(6, 182, 212, 0.4)",
+                color: "var(--accent)",
+                backgroundColor: "rgba(6, 182, 212, 0.08)",
+              }}
+            >
+              <Boxes className="w-3.5 h-3.5" />
+              3D-сборка АЭС
+            </button>
           </div>
         </div>
 
         <div
-          className="flex-1 rounded-lg overflow-hidden"
+          className="relative flex-1 rounded-lg overflow-hidden"
           style={{ minHeight: 500, backgroundColor: "#1a2230" }}
         >
           <MapContainer
@@ -205,10 +221,12 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
               radius={8}
               pathOptions={{ color: "#ef4444", fillColor: "#ef4444", fillOpacity: 1, weight: 2 }}
             >
-              <Tooltip permanent direction="top" offset={[0, -10]}>
+              <Tooltip permanent direction="top" offset={[0, -76]}>
                 {tooltipText}
               </Tooltip>
             </CircleMarker>
+
+            <SiteMini3DMarker lat={lat0} lon={lon0} onOpenModal={() => setIsSiteModalOpen(true)} />
           </MapContainer>
         </div>
 
@@ -241,6 +259,15 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
           </div>
         </div>
       </div>
+
+      <SiteAssemblyModal
+        isOpen={isSiteModalOpen}
+        onClose={() => setIsSiteModalOpen(false)}
+        latitude={lat0}
+        longitude={lon0}
+        windDirection={windDir}
+        windSpeed={result.input.meteorology.windSpeed}
+      />
     </div>
   );
 }

@@ -1670,11 +1670,15 @@ export function Plume3DView({
                         <div>
                           <span className="text-slate-400">Широта (Lat):</span>
                           <input
-                            type="number"
-                            step="0.0001"
+                            type="text"
+                            inputMode="decimal"
                             value={siteLat}
                             onChange={(e) => {
-                              const val = parseFloat(e.target.value) || JIZZAKH_NPP_LAT;
+                              const parsed = Number(e.target.value.trim().replace(/,/g, "."));
+                              const val =
+                                Number.isFinite(parsed) && parsed >= -90 && parsed <= 90
+                                  ? parsed
+                                  : JIZZAKH_NPP_LAT;
                               setSiteLat(val);
                               pushToSyncedInput({ latitude: val });
                             }}
@@ -1684,11 +1688,15 @@ export function Plume3DView({
                         <div>
                           <span className="text-slate-400">Долгота (Lon):</span>
                           <input
-                            type="number"
-                            step="0.0001"
+                            type="text"
+                            inputMode="decimal"
                             value={siteLon}
                             onChange={(e) => {
-                              const val = parseFloat(e.target.value) || JIZZAKH_NPP_LON;
+                              const parsed = Number(e.target.value.trim().replace(/,/g, "."));
+                              const val =
+                                Number.isFinite(parsed) && parsed >= -180 && parsed <= 180
+                                  ? parsed
+                                  : JIZZAKH_NPP_LON;
                               setSiteLon(val);
                               pushToSyncedInput({ longitude: val });
                             }}
@@ -1706,7 +1714,7 @@ export function Plume3DView({
                           }}
                           className="w-full py-1.5 px-2 rounded bg-cyan-950/70 hover:bg-cyan-900/80 border border-cyan-500/40 text-cyan-300 text-[11px] font-medium transition-colors"
                         >
-                          АЭС Джизак (оз. Тузкан, 40.7084° N, 67.1584° E)
+                          АЭС Джизак (оз. Тузкан, 40.584° N, 67.351° E)
                         </button>
                         <div className="text-[10px] text-slate-400 bg-slate-900/60 p-2 rounded border border-slate-800">
                           Охват: <strong>12 × 12 км</strong> · Масштаб 1:1 (1 ед = 1 м).

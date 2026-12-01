@@ -6,14 +6,9 @@ import { Dashboard } from "./components/Dashboard";
 import { PlumeModeler } from "./components/PlumeModeler";
 import { IsotopeLibrary } from "./components/IsotopeLibrary";
 import { HistoryView } from "./components/HistoryView";
-import { Plume3DView } from "../renderer/simulation/plume3d";
+import { DEFAULT_SITE_LAT, DEFAULT_SITE_LON } from "./lib/coordinates";
 
-import {
-  JIZZAKH_NPP_LAT,
-  JIZZAKH_NPP_LON,
-} from "../renderer/simulation/plume3d/mapTextureGenerator";
-
-export type ViewName = "dashboard" | "modeler" | "plume3d" | "isotopes" | "history";
+export type ViewName = "dashboard" | "modeler" | "isotopes" | "history";
 
 function App() {
   const [activeView, setActiveView] = useState<ViewName>("dashboard");
@@ -31,8 +26,8 @@ function App() {
       releaseType: "stack",
       physicalForm: "aerosol",
       particleSize: 1,
-      latitude: JIZZAKH_NPP_LAT,
-      longitude: JIZZAKH_NPP_LON,
+      latitude: DEFAULT_SITE_LAT,
+      longitude: DEFAULT_SITE_LON,
     },
     meteorology: {
       windSpeed: 5,
@@ -99,9 +94,6 @@ function App() {
             result={result}
             onRunCalculation={runCalculation}
           />
-        )}
-        {activeView === "plume3d" && (
-          <Plume3DView syncedInput={input} onSyncedInputChange={setInput} />
         )}
         {activeView === "isotopes" && <IsotopeLibrary />}
         {activeView === "history" && (

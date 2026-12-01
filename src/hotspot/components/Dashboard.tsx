@@ -8,7 +8,6 @@ import {
   Clock,
   ArrowRight,
   Gauge,
-  Boxes,
 } from "lucide-react";
 import type { DispersionInput, DispersionResult, CalculationHistoryEntry } from "../lib/types";
 import type { ViewName } from "../App";
@@ -80,14 +79,6 @@ export function Dashboard({
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => onNavigate("plume3d")}
-              className="btn btn-secondary flex items-center gap-2"
-              title="Open Three.js 3D Atmospheric Dispersion Simulator"
-            >
-              <Boxes className="w-4 h-4 text-cyan-400" />
-              3D Plume Simulator
-            </button>
             <button onClick={onRunCalculation} className="btn btn-primary pulse-glow">
               <Activity className="w-4 h-4" />
               Run Calculation
