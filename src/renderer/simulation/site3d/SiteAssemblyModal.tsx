@@ -16,9 +16,10 @@ import {
   Orbit,
   MapPin,
   ShieldAlert,
+  Layers,
 } from "lucide-react";
 import { SiteAssemblyCanvas } from "./SiteAssemblyCanvas";
-import { SITE_ZONE_LABELS } from "./scenarios";
+import { SCENARIO_LABELS, SITE_ZONE_LABELS } from "./scenarios";
 import type {
   SimulationHudSnapshot,
   SiteMetricsAnalysis,
@@ -35,6 +36,9 @@ interface SiteAssemblyModalProps {
   longitude: number;
   windDirection: number;
   windSpeed: number;
+  initialScenarioId?: SiteScenarioId;
+  initialMchsActive?: boolean;
+  onScenarioChange?: (id: SiteScenarioId) => void;
 }
 
 const ZONE_ORDER: SiteZoneId[] = [
@@ -46,6 +50,15 @@ const ZONE_ORDER: SiteZoneId[] = [
   "cooling_towers",
   "kpp_exit",
 ];
+
+const SCENARIO_ORDER: SiteScenarioId[] = ["plume", "puff", "shortTerm", "longTerm"];
+
+const SHORT_SCENARIO_LABELS: Record<SiteScenarioId, string> = {
+  plume: "Непрерывный",
+  puff: "Разовый (пафф)",
+  shortTerm: "Острый",
+  longTerm: "Долговременный",
+};
 
 function formatDoseRate(microSvH: number): string {
   if (microSvH >= 1000) {
@@ -61,13 +74,19 @@ export function SiteAssemblyModal({
   longitude,
   windDirection,
   windSpeed,
+  initialScenarioId = "plume",
+  initialMchsActive = false,
+  onScenarioChange,
 }: SiteAssemblyModalProps) {
-  const [scenarioId, setScenarioId] = useState<SiteScenarioId>("turbine_fire");
-  const [controlMode, setControlMode] = useState<ViewControlMode>("orbit");
+  const [scenarioId, setScenarioId] = useState<SiteScenarioId>(initialScenarioId);
+  const [controlMode, setControlMode] = useState<ViewControlMode>(
+    initialMchsActive ? "fire_truck" : "orbit",
+  );
   const [activeZone, setActiveZone] = useState<SiteZoneId>("turbine_hall_1");
   const [zoneJumpNonce, setZoneJumpNonce] = useState(0);
   const [resetNonce, setResetNonce] = useState(0);
 
+  const [mchsActive, setMchsActive] = useState(initialMchsActive);
   const [sirenActive, setSirenActive] = useState(false);
   const [truckHoseManual, setTruckHoseManual] = useState(false);
   const [handExtManual, setHandExtManual] = useState(false);
@@ -86,6 +105,13 @@ export function SiteAssemblyModal({
       return;
     }
 
+    setScenarioId(initialScenarioId);
+    setMchsActive(initialMchsActive);
+    setControlMode(initialMchsActive ? "fire_truck" : "orbit");
+    if (initialMchsActive) {
+      setSirenActive(true);
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -93,7 +119,7 @@ export function SiteAssemblyModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, initialScenarioId, initialMchsActive, onClose]);
 
   const handleAnalysisReady = useCallback(
     (nextAnalysis: SiteMetricsAnalysis, nextScenarios: SiteScenarioDefinition[]) => {
@@ -106,6 +132,7 @@ export function SiteAssemblyModal({
 
   const handleSelectScenario = (nextId: SiteScenarioId) => {
     setScenarioId(nextId);
+    onScenarioChange?.(nextId);
     setTruckHoseManual(false);
     setHandExtManual(false);
     const matched = scenarios.find((s) => s.id === nextId);
@@ -114,6 +141,21 @@ export function SiteAssemblyModal({
       setZoneJumpNonce((n) => n + 1);
     }
     setResetNonce((n) => n + 1);
+  };
+
+  const handleToggleMchs = () => {
+    const next = !mchsActive;
+    setMchsActive(next);
+    if (next) {
+      setControlMode("fire_truck");
+      setSirenActive(true);
+      setHudHidden(false);
+    } else {
+      setSirenActive(false);
+      setTruckHoseManual(false);
+      setHandExtManual(false);
+      setControlMode("orbit");
+    }
   };
 
   const handleJumpZone = (zone: SiteZoneId) => {
@@ -145,60 +187,70 @@ export function SiteAssemblyModal({
   return (
     <div
       className="fixed inset-0 z-[2000] flex flex-col"
-      style={{ backgroundColor: "rgba(6, 10, 18, 0.94)" }}
+      style={{ backgroundColor: "#060a12" }}
       role="dialog"
       aria-modal="true"
-      aria-label="3D-сборка АЭС и сценарии МЧС"
+      aria-label="3D-сборка АЭС и управление МЧС"
     >
-      {/* Top Bar: Scenario Switcher + Mode Switcher + Close */}
+      {/* Sleek Single-Row Header */}
       <header
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b flex-shrink-0"
-        style={{ backgroundColor: "#0b111e", borderColor: "rgba(56, 189, 248, 0.22)" }}
+        className="h-12 px-4 border-b flex items-center justify-between gap-3 flex-shrink-0"
+        style={{ backgroundColor: "#0b111e", borderColor: "rgba(56, 189, 248, 0.18)" }}
       >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-            <span className="text-sm font-bold text-slate-100 whitespace-nowrap">
-              3D-сборка АЭС
-            </span>
-          </div>
-          <span className="text-xs font-mono text-cyan-300/90 tabular-nums hidden sm:inline">
-            {latitude.toFixed(3)}° N, {longitude.toFixed(3)}° E · 1:100
+        <div className="flex items-center gap-2.5 min-w-0 flex-shrink-0">
+          <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">
+            3D-сборка АЭС
+          </span>
+          <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden lg:inline">
+            {latitude.toFixed(3)}° N, {longitude.toFixed(3)}° E
           </span>
         </div>
 
-        {/* 4 Emergency Scenarios */}
-        <div className="flex flex-wrap items-center gap-1">
-          {(scenarios.length > 0
-            ? scenarios
-            : ([
-                { id: "turbine_fire", shortTitle: "1. Пожар машзала" },
-                { id: "containment_leak", shortTitle: "2. Выброс Блока 2" },
-                { id: "switchyard_arc", shortTitle: "3. Пожар ОРУ-500" },
-                { id: "evacuation_drill", shortTitle: "4. Учения МЧС" },
-              ] as { id: SiteScenarioId; shortTitle: string }[])
-          ).map((sc) => {
-            const selected = sc.id === scenarioId;
+        {/* Compact Segmented 4-Scenario Switcher */}
+        <div
+          className="flex items-center rounded-lg border border-slate-700/90 bg-slate-900/90 p-0.5 overflow-x-auto max-w-full"
+          role="tablist"
+          aria-label="Сценарии выброса"
+        >
+          {SCENARIO_ORDER.map((id) => {
+            const selected = id === scenarioId;
             return (
               <button
-                key={sc.id}
+                key={id}
                 type="button"
-                onClick={() => handleSelectScenario(sc.id)}
-                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap border ${
+                role="tab"
+                aria-selected={selected}
+                onClick={() => handleSelectScenario(id)}
+                title={SCENARIO_LABELS[id]}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   selected
-                    ? "bg-cyan-500/20 text-cyan-200 border-cyan-400/60"
-                    : "bg-slate-900/90 text-slate-300 border-slate-700 hover:border-cyan-500/40"
+                    ? "bg-cyan-600 text-white"
+                    : "text-slate-300 hover:text-white hover:bg-slate-800/80"
                 }`}
               >
-                {sc.shortTitle}
+                {SHORT_SCENARIO_LABELS[id]}
               </button>
             );
           })}
         </div>
 
-        {/* View / Control Mode + Close */}
-        <div className="flex items-center gap-1.5">
-          <div className="flex items-center rounded border border-slate-700 bg-slate-900 p-0.5">
+        {/* Right Controls: MCHS + Mode + HUD + Close */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleMchs}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+              mchsActive
+                ? "bg-red-600 text-white border-red-400"
+                : "bg-red-950/70 text-red-200 border-red-500/50 hover:bg-red-900/80"
+            }`}
+            title="Активировать режим реагирования МЧС (АЦ-40, сирена, тушение, эвакуация)"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            МЧС
+          </button>
+
+          <div className="flex items-center rounded-lg border border-slate-700/90 bg-slate-900/90 p-0.5">
             {(
               [
                 { id: "orbit", label: "Орбита", icon: Orbit },
@@ -213,8 +265,9 @@ export function SiteAssemblyModal({
                   key={m.id}
                   type="button"
                   onClick={() => setControlMode(m.id)}
-                  className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors ${
-                    active ? "bg-cyan-600 text-white" : "text-slate-300 hover:text-white"
+                  title={m.label}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                    active ? "bg-slate-700 text-white" : "text-slate-400 hover:text-white"
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -227,8 +280,8 @@ export function SiteAssemblyModal({
           <button
             type="button"
             onClick={() => setHudHidden((h) => !h)}
-            title={hudHidden ? "Показать панель HUD" : "Скрыть панель HUD"}
-            className="p-1.5 rounded border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+            title={hudHidden ? "Показать интерфейс" : "Скрыть интерфейс"}
+            className="p-1.5 rounded-md border border-slate-700/90 bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
           >
             {hudHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
           </button>
@@ -237,15 +290,14 @@ export function SiteAssemblyModal({
             type="button"
             onClick={onClose}
             title="Закрыть (Esc)"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded border border-red-500/40 bg-red-950/50 text-red-200 hover:bg-red-900/60 text-xs font-medium"
+            className="p-1.5 rounded-md border border-slate-700/90 bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
           >
             <X className="w-4 h-4" />
-            <span className="hidden sm:inline">Закрыть</span>
           </button>
         </div>
       </header>
 
-      {/* Main 3D WebGL Viewport */}
+      {/* Main 3D Viewport */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <SiteAssemblyCanvas
           scenarioId={scenarioId}
@@ -263,59 +315,52 @@ export function SiteAssemblyModal({
           onLoadError={setLoadError}
         />
 
-        {/* Loading / Error State */}
         {!analysis && !loadError && (
           <div
             className="absolute inset-0 flex items-center justify-center pointer-events-none"
             style={{ backgroundColor: "rgba(9, 14, 24, 0.85)" }}
           >
-            <div className="px-5 py-4 rounded-xl border border-cyan-500/40 bg-slate-950 text-center space-y-1.5">
-              <div className="text-sm font-semibold text-cyan-300">
-                Загрузка 3D-сборки АЭС (/assembly.glb)…
-              </div>
-              <div className="text-xs text-slate-400">
-                Расчёт центра промплощадки, масштаба 1:100 и геометрии Raycaster
-              </div>
+            <div className="px-5 py-3.5 rounded-lg border border-slate-700 bg-slate-950 text-center">
+              <div className="text-sm font-medium text-cyan-300">Загрузка 3D-сборки АЭС…</div>
             </div>
           </div>
         )}
 
         {loadError && (
           <div className="absolute inset-0 flex items-center justify-center p-6">
-            <div className="max-w-md px-5 py-4 rounded-xl border border-red-500/50 bg-slate-950 text-red-200 text-sm">
-              Ошибка загрузки 3D-сборки: {loadError}
+            <div className="max-w-md px-5 py-4 rounded-lg border border-red-500/50 bg-slate-950 text-red-200 text-sm">
+              Ошибка загрузки: {loadError}
             </div>
           </div>
         )}
 
-        {/* Top-Left Compact Dosimeter & MCHS Telemetry HUD (No backdrop-filter, No dosimeter sound) */}
+        {/* Compact Top-Left Dosimeter Card (visual only — zero dosimeter audio) */}
         {!hudHidden && analysis && (
           <div
-            className="absolute top-3 left-3 w-72 max-w-[calc(100vw-24px)] rounded-xl border p-3 space-y-2.5 pointer-events-auto"
+            className="absolute top-3 left-3 w-64 max-w-[calc(100vw-24px)] rounded-lg border p-3 space-y-2 pointer-events-auto"
             style={{
               backgroundColor: "rgba(11, 17, 30, 0.9)",
-              borderColor: "rgba(56, 189, 248, 0.28)",
+              borderColor: "rgba(56, 189, 248, 0.22)",
             }}
           >
-            {/* Visual Dosimeter H*(10) */}
             <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
               <div>
-                <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                  <Radiation className="w-3.5 h-3.5 text-amber-400" />
-                  <span>ДОЗИМЕТР H*(10) · без звука</span>
+                <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
+                  <Radiation className="w-3 h-3 text-amber-400" />
+                  <span>H*(10)</span>
                 </div>
                 <div
-                  className="text-xl font-bold font-mono tabular-nums mt-0.5"
+                  className="text-lg font-bold font-mono tabular-nums mt-0.5"
                   style={{ color: zoneColor }}
                 >
                   {hud ? formatDoseRate(hud.dosimeter.doseRateMicroSvH) : "0.14 мкЗв/ч"}
                 </div>
                 <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                  Накоплено: {hud ? hud.dosimeter.accumulatedMicroSv.toFixed(3) : "0.000"} мкЗв
+                  Доза: {hud ? hud.dosimeter.accumulatedMicroSv.toFixed(3) : "0.000"} мкЗв
                 </div>
               </div>
               <span
-                className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase border"
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold uppercase border"
                 style={{
                   color: zoneColor,
                   borderColor: `${zoneColor}66`,
@@ -332,32 +377,29 @@ export function SiteAssemblyModal({
               </span>
             </div>
 
-            {/* Scenario Fires & Evacuation Counters */}
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-1.5">
-                <div className="flex items-center gap-1 text-[10px] text-slate-400">
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1 flex items-center justify-between">
+                <span className="flex items-center gap-1 text-[11px] text-slate-400">
                   <Flame className="w-3 h-3 text-orange-400" />
-                  Очаги пожара
-                </div>
-                <div className="text-sm font-bold font-mono text-orange-300 tabular-nums mt-0.5">
-                  {hud ? `${hud.activeFires} / ${hud.totalFires}` : "—"}
-                </div>
+                  Очаги
+                </span>
+                <span className="font-mono font-semibold text-orange-300 tabular-nums">
+                  {hud ? `${hud.activeFires}/${hud.totalFires}` : "—"}
+                </span>
               </div>
-              <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-1.5">
-                <div className="flex items-center gap-1 text-[10px] text-slate-400">
+              <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1 flex items-center justify-between">
+                <span className="flex items-center gap-1 text-[11px] text-slate-400">
                   <Users className="w-3 h-3 text-emerald-400" />
-                  Эвакуация
-                </div>
-                <div className="text-sm font-bold font-mono text-emerald-300 tabular-nums mt-0.5">
-                  {hud ? `${hud.evacuatedNpcs} / ${hud.totalNpcs}` : "—"}
-                </div>
+                  КПП
+                </span>
+                <span className="font-mono font-semibold text-emerald-300 tabular-nums">
+                  {hud ? `${hud.evacuatedNpcs}/${hud.totalNpcs}` : "—"}
+                </span>
               </div>
             </div>
 
-            {/* Scenario Description & Site Scale Specs */}
             {activeScenario && (
-              <div className="text-[11px] leading-snug text-slate-300 border-t border-slate-800 pt-2">
-                <span className="font-semibold text-cyan-300">{activeScenario.code}:</span>{" "}
+              <div className="text-[11px] leading-snug text-slate-300 pt-0.5">
                 {activeScenario.summary}
               </div>
             )}
@@ -365,112 +407,116 @@ export function SiteAssemblyModal({
             <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 border-t border-slate-800 pt-1.5">
               <span className="flex items-center gap-1">
                 <Compass className="w-3 h-3 text-cyan-400" />
-                Ветер {windDirection}° ({windSpeed} м/с)
+                {windDirection}° · {windSpeed} м/с
               </span>
               <span>
-                {Math.round(analysis.siteWidthMeters)}×{Math.round(analysis.siteDepthMeters)} м
+                {controlMode === "orbit" && "Мышь: обзор"}
+                {controlMode === "first_person" && "WASD · Shift · F"}
+                {controlMode === "fire_truck" && `WASD · Space (${hud?.truckSpeedKmh ?? 0} км/ч)`}
               </span>
-            </div>
-
-            <div className="text-[10px] text-slate-400 bg-slate-900/80 rounded px-2 py-1">
-              {controlMode === "orbit" && "Мышь: вращение / зум · Колесо: масштаб"}
-              {controlMode === "first_person" &&
-                "WASD: шаг (Shift: бег) · Мышь/Q-E: обзор · F: огнетушитель"}
-              {controlMode === "fire_truck" &&
-                `W/S: газ/тормоз · A/D: руль · Space: лафетный ствол (${hud?.truckSpeedKmh ?? 0} км/ч)`}
             </div>
           </div>
         )}
 
-        {/* Bottom Dock: Zone Navigation & MCHS Controls */}
+        {/* Compact Centered Bottom Toolbar */}
         {!hudHidden && analysis && (
           <div
-            className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border pointer-events-auto"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border pointer-events-auto"
             style={{
               backgroundColor: "rgba(11, 17, 30, 0.92)",
-              borderColor: "rgba(56, 189, 248, 0.25)",
+              borderColor: "rgba(56, 189, 248, 0.22)",
             }}
           >
-            {/* Zone Quick-Jump Pills (includes Turbine Hall & Cutaway) */}
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="flex items-center gap-1 text-[10px] font-mono text-slate-400 mr-1">
-                <MapPin className="w-3 h-3 text-cyan-400" />
-                Зона:
-              </span>
-              {ZONE_ORDER.map((z) => {
-                const isSelected = activeZone === z;
-                return (
-                  <button
-                    key={z}
-                    type="button"
-                    onClick={() => handleJumpZone(z)}
-                    className={`px-2 py-1 rounded text-[11px] font-medium transition-colors border ${
-                      isSelected
-                        ? "bg-cyan-500/20 text-cyan-200 border-cyan-400/60"
-                        : "bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/40"
-                    }`}
-                  >
+            {/* Compact Zone Selector */}
+            <label className="flex items-center gap-1.5 text-xs text-slate-300">
+              <MapPin className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+              <select
+                value={activeZone}
+                onChange={(e) => handleJumpZone(e.target.value as SiteZoneId)}
+                aria-label="Выбор зоны камеры"
+                className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                {ZONE_ORDER.map((z) => (
+                  <option key={z} value={z}>
                     {SITE_ZONE_LABELS[z]}
-                  </button>
-                );
-              })}
-            </div>
+                  </option>
+                ))}
+              </select>
+            </label>
 
-            {/* MCHS Tools: Siren + Water Hose + Extinguisher + Reset */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSirenActive((s) => !s)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
-                  sirenActive
-                    ? "bg-blue-600/30 text-blue-200 border-blue-400"
-                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-blue-500/50"
-                }`}
-              >
-                {sirenActive ? (
-                  <Volume2 className="w-3.5 h-3.5" />
-                ) : (
-                  <VolumeX className="w-3.5 h-3.5" />
-                )}
-                Сирена АЦ-40
-              </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleJumpZone(
+                  activeZone === "turbine_cutaway" ? "turbine_hall_1" : "turbine_cutaway",
+                )
+              }
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border transition-colors ${
+                activeZone === "turbine_cutaway"
+                  ? "bg-cyan-600/30 text-cyan-200 border-cyan-400"
+                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/50"
+              }`}
+              title="Разрез машзала ВВЭР-1000"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Разрез
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setTruckHoseManual((v) => !v)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
-                  truckHoseManual || hud?.truckHoseActive
-                    ? "bg-sky-600/30 text-sky-200 border-sky-400"
-                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
-                }`}
-              >
-                <Droplets className="w-3.5 h-3.5" />
-                Лафетный ствол
-              </button>
+            <div className="h-4 w-px bg-slate-700 mx-0.5 hidden sm:block" />
 
-              <button
-                type="button"
-                onClick={() => setHandExtManual((v) => !v)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
-                  handExtManual || hud?.handExtinguisherActive
-                    ? "bg-emerald-600/30 text-emerald-200 border-emerald-400"
-                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-500/50"
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" />
-                Огнетушитель
-              </button>
+            {/* MCHS Actions */}
+            <button
+              type="button"
+              onClick={() => setSirenActive((s) => !s)}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border transition-colors ${
+                sirenActive
+                  ? "bg-blue-600/30 text-blue-200 border-blue-400"
+                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-blue-500/50"
+              }`}
+            >
+              {sirenActive ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              Сирена
+            </button>
 
-              <button
-                type="button"
-                onClick={handleResetScenario}
-                className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
-                title="Перезапустить сценарий"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Сброс
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setTruckHoseManual((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border transition-colors ${
+                truckHoseManual || hud?.truckHoseActive
+                  ? "bg-sky-600/30 text-sky-200 border-sky-400"
+                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50"
+              }`}
+            >
+              <Droplets className="w-3.5 h-3.5" />
+              Ствол
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHandExtManual((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border transition-colors ${
+                handExtManual || hud?.handExtinguisherActive
+                  ? "bg-emerald-600/30 text-emerald-200 border-emerald-400"
+                  : "bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-500/50"
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              Огнетушитель
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetScenario}
+              className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border border-slate-700 bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
+              title="Сбросить сценарий"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Сброс
+            </button>
           </div>
         )}
       </div>

@@ -1,7 +1,6 @@
 import type * as THREE from "three";
 
-export type SiteScenarioId =
-  "turbine_fire" | "containment_leak" | "switchyard_arc" | "evacuation_drill";
+export type SiteScenarioId = "plume" | "puff" | "shortTerm" | "longTerm";
 
 export type ViewControlMode = "orbit" | "first_person" | "fire_truck";
 
@@ -13,6 +12,8 @@ export type SiteZoneId =
   | "reactor_1"
   | "cooling_towers"
   | "kpp_exit";
+
+export type PlumeVisualBehavior = "continuous" | "puff" | "acute" | "chronic";
 
 export interface Vec3Tuple {
   x: number;
@@ -71,6 +72,8 @@ export interface FireHotspotSpec {
   intensity: number;
   /** Radiological source activity factor at this hotspot */
   radSourceWeight: number;
+  /** Visual plume behavior for this hotspot */
+  behavior: PlumeVisualBehavior;
 }
 
 export interface EmergencyExitSpec {
@@ -98,6 +101,8 @@ export interface RadiologicalSourceSpec {
   baseRateAt10mMicroSvH: number;
   /** If linked to a fire hotspot, extinguishing reduces smoke-borne dose fraction */
   linkedHotspotId?: string;
+  /** Optional puff transport modulation for moving cloud scenarios */
+  isPuffCloud?: boolean;
 }
 
 export interface SiteScenarioDefinition {
@@ -105,7 +110,8 @@ export interface SiteScenarioDefinition {
   title: string;
   shortTitle: string;
   code: string;
-  severity: "critical" | "high" | "elevated" | "drill";
+  behavior: PlumeVisualBehavior;
+  severity: "critical" | "high" | "elevated" | "chronic";
   summary: string;
   focusZone: SiteZoneId;
   playerSpawn: Vec3Tuple;
@@ -115,6 +121,8 @@ export interface SiteScenarioDefinition {
   exits: EmergencyExitSpec[];
   npcs: NpcAgentSpec[];
   radSources: RadiologicalSourceSpec[];
+  contaminationOrigin?: Vec3Tuple;
+  contaminationRadiusMeters?: number;
 }
 
 export interface DosimeterReading {

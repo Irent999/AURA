@@ -8,9 +8,10 @@ import {
   CircleMarker,
   useMap,
 } from "react-leaflet";
-import { Boxes } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { HeatmapLayer } from "./HeatmapLayer";
 import { SiteMini3DMarker, SiteAssemblyModal } from "../../renderer/simulation/site3d";
+import type { SiteScenarioId } from "../../renderer/simulation/site3d";
 import type { DispersionResult } from "../lib/types";
 import {
   formatDistance,
@@ -21,6 +22,8 @@ import {
 
 interface PlumeVisualizationProps {
   result: DispersionResult;
+  onScenarioChange?: (id: SiteScenarioId) => void;
+  onOpenMchs?: () => void;
 }
 
 const DOSE_LEGEND = [
@@ -58,8 +61,13 @@ function MapResizer() {
   return null;
 }
 
-export function PlumeVisualization({ result }: PlumeVisualizationProps) {
+export function PlumeVisualization({
+  result,
+  onScenarioChange,
+  onOpenMchs,
+}: PlumeVisualizationProps) {
   const [isSiteModalOpen, setIsSiteModalOpen] = useState(false);
+  const [mchsModeOnOpen, setMchsModeOnOpen] = useState(false);
   const geoFootprint = result.geoFootprint;
   const isodoseContours = result.isodoseContours ?? [];
   const lat0 = result.input.sourceTerm.latitude;
@@ -141,16 +149,23 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
             ))}
             <button
               type="button"
-              onClick={() => setIsSiteModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors hover:bg-cyan-500/10"
+              onClick={() => {
+                if (onOpenMchs) {
+                  onOpenMchs();
+                } else {
+                  setMchsModeOnOpen(true);
+                  setIsSiteModalOpen(true);
+                }
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-bold transition-colors hover:bg-red-900/40"
               style={{
-                borderColor: "rgba(6, 182, 212, 0.4)",
-                color: "var(--accent)",
-                backgroundColor: "rgba(6, 182, 212, 0.08)",
+                borderColor: "rgba(239, 68, 68, 0.55)",
+                color: "#fecaca",
+                backgroundColor: "rgba(153, 27, 27, 0.35)",
               }}
             >
-              <Boxes className="w-3.5 h-3.5" />
-              3D-сборка АЭС
+              <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
+              МЧС
             </button>
           </div>
         </div>
@@ -221,12 +236,19 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
               radius={8}
               pathOptions={{ color: "#ef4444", fillColor: "#ef4444", fillOpacity: 1, weight: 2 }}
             >
-              <Tooltip permanent direction="top" offset={[0, -76]}>
+              <Tooltip permanent direction="top" offset={[0, -34]}>
                 {tooltipText}
               </Tooltip>
             </CircleMarker>
 
-            <SiteMini3DMarker lat={lat0} lon={lon0} onOpenModal={() => setIsSiteModalOpen(true)} />
+            <SiteMini3DMarker
+              lat={lat0}
+              lon={lon0}
+              onOpenModal={() => {
+                setMchsModeOnOpen(false);
+                setIsSiteModalOpen(true);
+              }}
+            />
           </MapContainer>
         </div>
 
@@ -267,6 +289,9 @@ export function PlumeVisualization({ result }: PlumeVisualizationProps) {
         longitude={lon0}
         windDirection={windDir}
         windSpeed={result.input.meteorology.windSpeed}
+        initialScenarioId={result.input.calculationType}
+        initialMchsActive={mchsModeOnOpen}
+        onScenarioChange={onScenarioChange}
       />
     </div>
   );

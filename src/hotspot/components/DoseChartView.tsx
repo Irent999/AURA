@@ -482,7 +482,7 @@ export function DoseChartView({ result }: { result: DispersionResult }) {
                   { id: "log", label: "Log Y" },
                   { id: "linear", label: "Linear Y" },
                   ...(chartMode === "pathways" ? [{ id: "dual", label: "Dual Axis" }] : []),
-                ] as const
+                ] as readonly { id: YScaleMode; label: string }[]
               ).map((opt) => (
                 <button
                   key={opt.id}

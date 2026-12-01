@@ -3,12 +3,67 @@ import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js"
 import type { RaycastTargets, SiteAnchors, SiteMetricsAnalysis, Vec3Tuple } from "./types";
 
 const ASSEMBLY_GLB_URL = "/assembly.glb";
+const ASSEMBLY_LFS_FALLBACK_URL =
+  "https://media.githubusercontent.com/media/Irent999/AURA/main/public/assembly.glb";
+const GLTF_BINARY_MAGIC = 0x46546c67; // "glTF" little-endian
 
 let cachedGltfPromise: Promise<GLTF> | null = null;
 let cachedGltf: GLTF | null = null;
 
 export function getCachedAssemblyGltf(): GLTF | null {
   return cachedGltf;
+}
+
+async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
+  const resp = await fetch(url);
+  const contentType = resp.headers.get("content-type") ?? "";
+
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} при загрузке ${url} (${contentType || "unknown"})`);
+  }
+
+  const buffer = await resp.arrayBuffer();
+  if (buffer.byteLength < 12) {
+    throw new Error(`Файл ${url} повреждён или пуст (${buffer.byteLength} байт)`);
+  }
+
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, true);
+  if (magic === GLTF_BINARY_MAGIC) {
+    return buffer;
+  }
+
+  const preview = new TextDecoder().decode(buffer.slice(0, 120)).trim();
+  if (preview.startsWith("version https://git-lfs.github.com")) {
+    throw new LFS_POINTER_ERROR(url, preview);
+  }
+  if (
+    contentType.includes("text/html") ||
+    preview.startsWith("<!DOCTYPE") ||
+    preview.startsWith("<html") ||
+    preview.startsWith("<")
+  ) {
+    console.error(
+      `[AURA-RAD] Ожидался бинарный GLB по пути "${url}", но сервер вернул HTML (${contentType}, ${buffer.byteLength} Б).`,
+    );
+    throw new Error(
+      `Сервер вернул HTML вместо 3D-модели (${url}). Проверьте наличие public/assembly.glb.`,
+    );
+  }
+
+  console.error(
+    `[AURA-RAD] Некорректный заголовок файла "${url}" (Content-Type: ${contentType}, первые байты: ${preview.slice(0, 40)})`,
+  );
+  throw new Error(`Некорректный формат файла модели по пути ${url}`);
+}
+
+class LFS_POINTER_ERROR extends Error {
+  constructor(
+    public readonly url: string,
+    public readonly preview: string,
+  ) {
+    super(`Git LFS pointer at ${url}`);
+  }
 }
 
 /**
@@ -19,16 +74,27 @@ export function loadAssemblyGltf(): Promise<GLTF> {
   if (cachedGltf) return Promise.resolve(cachedGltf);
   if (!cachedGltfPromise) {
     const loader = new GLTFLoader();
-    cachedGltfPromise = loader
-      .loadAsync(ASSEMBLY_GLB_URL)
-      .then((gltf) => {
-        cachedGltf = gltf;
-        return gltf;
-      })
-      .catch((err) => {
-        cachedGltfPromise = null;
-        throw err;
-      });
+    cachedGltfPromise = (async () => {
+      let buffer: ArrayBuffer;
+      try {
+        buffer = await fetchValidGlbBuffer(ASSEMBLY_GLB_URL);
+      } catch (err) {
+        if (err instanceof LFS_POINTER_ERROR) {
+          console.warn(
+            `[AURA-RAD] "${err.url}" является Git LFS pointer-файлом. Загрузка бинарного GLB из резервного LFS-источника...`,
+          );
+          buffer = await fetchValidGlbBuffer(ASSEMBLY_LFS_FALLBACK_URL);
+        } else {
+          throw err;
+        }
+      }
+      const gltf = await loader.parseAsync(buffer, "/");
+      cachedGltf = gltf;
+      return gltf;
+    })().catch((err) => {
+      cachedGltfPromise = null;
+      throw err;
+    });
   }
   return cachedGltfPromise;
 }
@@ -222,8 +288,8 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
       z: coolingTower1.z,
     },
     ventStack1: { x: ventStack1.x, y: groundBaseY, z: ventStack1.z },
-    kppExitMain: { x: midUnitsX, y: groundBaseY, z: 3.75 },
-    kppExitWest: { x: -0.78, y: groundBaseY, z: 1.15 },
+    kppExitMain: { x: midUnitsX, y: groundBaseY, z: 3.55 },
+    kppExitWest: { x: -0.52, y: groundBaseY, z: 1.15 },
     cutawayCenter,
     cutawaySize,
   };

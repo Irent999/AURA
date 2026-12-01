@@ -71,17 +71,17 @@ export function Dashboard({
       <div className="max-w-7xl mx-auto px-8 py-6">
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-2xl font-bold" style={{ color: "var(--text-primary)" }}>
-              Mission Dashboard
+            <h1 className="text-xl font-bold" style={{ color: "var(--text-primary)" }}>
+              Сводка обстановки
             </h1>
-            <p className="text-sm mt-1" style={{ color: "var(--text-secondary)" }}>
-              Atmospheric dispersion modeling · radiological emergency response
+            <p className="text-xs mt-0.5" style={{ color: "var(--text-tertiary)" }}>
+              Моделирование атмосферного переноса и оценка радиационной обстановки
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <button onClick={onRunCalculation} className="btn btn-primary pulse-glow">
+            <button onClick={onRunCalculation} className="btn btn-primary">
               <Activity className="w-4 h-4" />
-              Run Calculation
+              Выполнить расчёт
             </button>
           </div>
         </div>

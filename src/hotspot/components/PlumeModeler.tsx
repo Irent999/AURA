@@ -17,7 +17,7 @@ import {
   MapPin,
   Shield,
   Zap,
-  Boxes,
+  ShieldAlert,
   Plus,
   Trash2,
   Layers,
@@ -44,7 +44,7 @@ import { parseCoordinateInput, formatCoordinateValue } from "../lib/coordinates"
 import { PlumeVisualization } from "./PlumeVisualization";
 import { DoseChartView } from "./DoseChartView";
 import { WindRoseView } from "./WindRoseView";
-import { Plume3DView } from "../../renderer/simulation/plume3d";
+import { SiteAssemblyModal, type SiteScenarioId } from "../../renderer/simulation/site3d";
 
 interface PlumeModelerProps {
   input: DispersionInput;
@@ -268,15 +268,12 @@ export function PlumeModeler({ input, setInput, result, onRunCalculation }: Plum
         style={{ borderColor: "var(--border-default)", backgroundColor: "var(--bg-secondary)" }}
       >
         <div
-          className="px-5 py-4 border-b sticky top-0 z-10"
+          className="px-5 py-3.5 border-b sticky top-0 z-10"
           style={{ borderColor: "var(--border-default)", backgroundColor: "var(--bg-secondary)" }}
         >
-          <h1 className="text-lg font-bold" style={{ color: "var(--text-primary)" }}>
-            Plume Modeler
+          <h1 className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
+            Параметры расчёта
           </h1>
-          <p className="text-xs mt-0.5" style={{ color: "var(--text-tertiary)" }}>
-            Gaussian dispersion · multi-nuclide dose assessment
-          </p>
         </div>
 
         <div className="p-4 space-y-3">
@@ -763,7 +760,7 @@ export function PlumeModeler({ input, setInput, result, onRunCalculation }: Plum
             isActive={activeSection === "distances"}
             onToggle={() => toggleSection("distances")}
           >
-            <Field label="Calculation Type">
+            <Field label="Сценарий выброса">
               <select
                 className="input-field"
                 value={input.calculationType}
@@ -774,10 +771,10 @@ export function PlumeModeler({ input, setInput, result, onRunCalculation }: Plum
                   })
                 }
               >
-                <option value="plume">Continuous Plume</option>
-                <option value="puff">Puff Release</option>
-                <option value="shortTerm">Short-term (acute)</option>
-                <option value="longTerm">Long-term (chronic)</option>
+                <option value="plume">Непрерывный выброс</option>
+                <option value="puff">Разовый выброс (пафф)</option>
+                <option value="shortTerm">Кратковременный острый сценарий</option>
+                <option value="longTerm">Долговременный сценарий</option>
               </select>
             </Field>
             <Field label="Averaging Time (seconds)">
@@ -1082,9 +1079,14 @@ function ResultsPanel({
   input: DispersionInput;
   setInput: (input: DispersionInput) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<
-    "table" | "chart" | "map" | "3d" | "windrose" | "actions"
-  >("table");
+  const [activeTab, setActiveTab] = useState<"table" | "chart" | "map" | "windrose" | "actions">(
+    "table",
+  );
+  const [mchsModalOpen, setMchsModalOpen] = useState(false);
+
+  const handleScenarioSync = (nextScenario: SiteScenarioId) => {
+    setInput({ ...input, calculationType: nextScenario });
+  };
 
   const handleDownloadReport = () => {
     const csv = generateCsvSummary(result);
@@ -1109,12 +1111,11 @@ function ResultsPanel({
         <div className="flex items-center gap-1">
           {(
             [
-              { id: "table", label: "Results Table", icon: Activity },
-              { id: "chart", label: "Dose Chart", icon: Zap },
-              { id: "map", label: "Plume Footprint", icon: MapPin },
-              { id: "3d", label: "3D Plume (WebGL)", icon: Boxes },
-              { id: "windrose", label: "Wind Rose", icon: Compass },
-              { id: "actions", label: "Protective Actions", icon: Shield },
+              { id: "table", label: "Таблица", icon: Activity },
+              { id: "chart", label: "График доз", icon: Zap },
+              { id: "map", label: "Карта следа", icon: MapPin },
+              { id: "windrose", label: "Роза ветров", icon: Compass },
+              { id: "actions", label: "Защитные меры", icon: Shield },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1135,19 +1136,35 @@ function ResultsPanel({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={handleDownloadReport}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors hover:bg-cyan-500/10 whitespace-nowrap flex-shrink-0"
-          style={{
-            borderColor: "rgba(6, 182, 212, 0.35)",
-            color: "var(--accent)",
-            backgroundColor: "rgba(6, 182, 212, 0.06)",
-          }}
-        >
-          <Download className="w-3.5 h-3.5" />
-          Download Report
-        </button>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => setMchsModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold border transition-colors hover:bg-red-900/40 whitespace-nowrap"
+            style={{
+              borderColor: "rgba(239, 68, 68, 0.55)",
+              color: "#fecaca",
+              backgroundColor: "rgba(153, 27, 27, 0.35)",
+            }}
+          >
+            <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
+            МЧС
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadReport}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors hover:bg-cyan-500/10 whitespace-nowrap"
+            style={{
+              borderColor: "rgba(6, 182, 212, 0.35)",
+              color: "var(--accent)",
+              backgroundColor: "rgba(6, 182, 212, 0.06)",
+            }}
+          >
+            <Download className="w-3.5 h-3.5" />
+            Отчёт CSV
+          </button>
+        </div>
       </div>
 
       {result.warnings.length > 0 && (
@@ -1168,18 +1185,31 @@ function ResultsPanel({
         </div>
       )}
 
-      <div
-        className={activeTab === "3d" ? "flex-1 min-h-0 overflow-hidden" : "flex-1 overflow-y-auto"}
-      >
+      <div className="flex-1 overflow-y-auto">
         {activeTab === "table" && <ResultsTable result={result} />}
         {activeTab === "chart" && <DoseChartView result={result} />}
-        {activeTab === "map" && <PlumeVisualization result={result} />}
-        {activeTab === "3d" && (
-          <Plume3DView syncedInput={input} onSyncedInputChange={setInput} embedded />
+        {activeTab === "map" && (
+          <PlumeVisualization
+            result={result}
+            onScenarioChange={handleScenarioSync}
+            onOpenMchs={() => setMchsModalOpen(true)}
+          />
         )}
         {activeTab === "windrose" && <WindRoseView input={input} setInput={setInput} />}
         {activeTab === "actions" && <ProtectiveActionsView result={result} />}
       </div>
+
+      <SiteAssemblyModal
+        isOpen={mchsModalOpen}
+        onClose={() => setMchsModalOpen(false)}
+        latitude={input.sourceTerm.latitude}
+        longitude={input.sourceTerm.longitude}
+        windDirection={input.meteorology.windDirection}
+        windSpeed={input.meteorology.windSpeed}
+        initialScenarioId={input.calculationType}
+        initialMchsActive
+        onScenarioChange={handleScenarioSync}
+      />
     </div>
   );
 }

@@ -15,6 +15,11 @@ interface HeatmapLayerProps {
   points: PlumePoint[];
 }
 
+interface HeatLayerInternal extends L.Layer {
+  _canvas?: HTMLCanvasElement;
+  _redraw?: () => void;
+}
+
 export const HeatmapLayer = ({ points }: HeatmapLayerProps) => {
   const map = useMap();
 
@@ -61,7 +66,6 @@ export const HeatmapLayer = ({ points }: HeatmapLayerProps) => {
       let normVal: number;
       if (hasDose) {
         const doseMsv = p.val * 1000;
-        // Map 0.005 mSv .. 200 mSv onto 0.12 .. 1.0 hazard color ramp
         const absScore = Math.min(
           1,
           Math.max(
@@ -100,29 +104,102 @@ export const HeatmapLayer = ({ points }: HeatmapLayerProps) => {
       }
     }
 
-    const leafletWithHeat = L as unknown as {
-      heatLayer: (latlngs: [number, number, number][], options: Record<string, unknown>) => L.Layer;
-    };
-    const heatLayer = leafletWithHeat.heatLayer(interpolatedPoints, {
-      radius: 20,
-      blur: 14,
-      maxZoom: 18,
-      max: 1.0,
-      minOpacity: 0.35,
-      gradient: {
-        0.15: "#06b6d4",
-        0.35: "#10b981",
-        0.55: "#eab308",
-        0.75: "#f97316",
-        0.92: "#ef4444",
-        1.0: "#dc2626",
-      },
-    });
+    if (interpolatedPoints.length === 0) return;
 
-    heatLayer.addTo(map);
+    const leafletWithHeat = L as unknown as {
+      heatLayer: (
+        latlngs: [number, number, number][],
+        options: Record<string, unknown>,
+      ) => HeatLayerInternal;
+    };
+
+    let heatLayer: HeatLayerInternal | null = null;
+    let disposed = false;
+    let rafId = 0;
+
+    const hasValidDimensions = (): boolean => {
+      const container = map.getContainer();
+      if (!container || container.clientWidth <= 0 || container.clientHeight <= 0) {
+        return false;
+      }
+      const size = map.getSize();
+      return size.x > 0 && size.y > 0;
+    };
+
+    const mountOrRedraw = () => {
+      if (disposed || !hasValidDimensions()) return;
+
+      if (!heatLayer) {
+        const layer = leafletWithHeat.heatLayer(interpolatedPoints, {
+          radius: 20,
+          blur: 14,
+          maxZoom: 18,
+          max: 1.0,
+          minOpacity: 0.35,
+          gradient: {
+            0.15: "#06b6d4",
+            0.35: "#10b981",
+            0.55: "#eab308",
+            0.75: "#f97316",
+            0.92: "#ef4444",
+            1.0: "#dc2626",
+          },
+        });
+
+        // Guard leaflet.heat's internal _redraw against 0-width canvas getImageData errors
+        const originalRedraw = layer._redraw;
+        if (typeof originalRedraw === "function") {
+          layer._redraw = function patchedRedraw(this: HeatLayerInternal) {
+            if (disposed || !hasValidDimensions()) return;
+            const c = this._canvas;
+            if (c && (c.width <= 0 || c.height <= 0)) return;
+            return originalRedraw.call(this);
+          };
+        }
+
+        heatLayer = layer;
+        heatLayer.addTo(map);
+      } else {
+        heatLayer._redraw?.();
+      }
+    };
+
+    // Mount immediately if sized, otherwise wait for layout/resize
+    if (hasValidDimensions()) {
+      mountOrRedraw();
+    } else {
+      rafId = requestAnimationFrame(mountOrRedraw);
+    }
+
+    const onResize = () => {
+      if (hasValidDimensions()) {
+        mountOrRedraw();
+      }
+    };
+    map.on("resize", onResize);
+
+    const container = map.getContainer();
+    const resizeObs =
+      typeof ResizeObserver !== "undefined" && container
+        ? new ResizeObserver(() => {
+            if (hasValidDimensions()) {
+              map.invalidateSize(false);
+              mountOrRedraw();
+            }
+          })
+        : null;
+    if (resizeObs && container) {
+      resizeObs.observe(container);
+    }
 
     return () => {
-      map.removeLayer(heatLayer);
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      map.off("resize", onResize);
+      resizeObs?.disconnect();
+      if (heatLayer && map.hasLayer(heatLayer)) {
+        map.removeLayer(heatLayer);
+      }
     };
   }, [map, points]);
 

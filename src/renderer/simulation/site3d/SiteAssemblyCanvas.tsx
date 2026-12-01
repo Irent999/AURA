@@ -9,11 +9,13 @@ import {
   loadAssemblyGltf,
 } from "./assemblyAnalyzer";
 import {
+  createContaminationZoneOverlay,
   createEmergencyExitGate,
   createFireSmokeRig,
   createFireTruckRig,
   createHumanFigureRig,
   createWaterJetRig,
+  type ContaminationZoneOverlayRig,
   type ExitGateRig,
   type FireSmokeRig,
   type FireTruckRig,
@@ -262,6 +264,7 @@ export function SiteAssemblyCanvas({
     let activeFires: ActiveFireEntity[] = [];
     let activeNpcs: ActiveNpcEntity[] = [];
     let exitGates: ExitGateRig[] = [];
+    let contaminationOverlay: ContaminationZoneOverlayRig | null = null;
     let truckRig: FireTruckRig | null = null;
     let playerRig: HumanFigureRig | null = null;
     let truckJet: WaterJetRig | null = null;
@@ -300,6 +303,12 @@ export function SiteAssemblyCanvas({
         ex.dispose();
       }
       exitGates = [];
+
+      if (contaminationOverlay) {
+        scenarioGroup.remove(contaminationOverlay.group);
+        contaminationOverlay.dispose();
+        contaminationOverlay = null;
+      }
 
       if (truckRig) {
         scenarioGroup.remove(truckRig.group);
@@ -368,7 +377,7 @@ export function SiteAssemblyCanvas({
         exitGates.push(gate);
       }
 
-      // 2. Fire & Smoke Hotspots
+      // 2. Fire, Smoke & Puff Plumes (behavior per scenario)
       for (const fSpec of def.hotspots) {
         const y = sampleSurfaceY(
           fSpec.position.x,
@@ -376,7 +385,7 @@ export function SiteAssemblyCanvas({
           raycastTargets.groundTargets,
           g,
         );
-        const rig = createFireSmokeRig(s, fSpec.radiusMeters);
+        const rig = createFireSmokeRig(s, fSpec.radiusMeters, fSpec.behavior);
         rig.group.position.set(fSpec.position.x, y, fSpec.position.z);
         scenarioGroup.add(rig.group);
         activeFires.push({
@@ -387,6 +396,27 @@ export function SiteAssemblyCanvas({
           intensity: fSpec.intensity,
           rig,
         });
+      }
+
+      // 2b. Long-term ground contamination contour overlay
+      if (def.contaminationOrigin && def.contaminationRadiusMeters) {
+        const cy = sampleSurfaceY(
+          def.contaminationOrigin.x,
+          def.contaminationOrigin.z,
+          raycastTargets.groundTargets,
+          g,
+        );
+        contaminationOverlay = createContaminationZoneOverlay(
+          s,
+          def.contaminationRadiusMeters,
+          windDirRef.current,
+        );
+        contaminationOverlay.group.position.set(
+          def.contaminationOrigin.x,
+          cy,
+          def.contaminationOrigin.z,
+        );
+        scenarioGroup.add(contaminationOverlay.group);
       }
 
       // 3. Evacuating NPCs
@@ -824,6 +854,7 @@ export function SiteAssemblyCanvas({
             currentScenario.radSources,
             intensityMap,
             s,
+            elapsed,
           );
           accumulatedMicroSv += (dosimeter.doseRateMicroSvH / 3600) * 0.1;
           dosimeter.accumulatedMicroSv = accumulatedMicroSv;

@@ -7,10 +7,10 @@ interface SidebarProps {
 }
 
 const NAV_ITEMS: { id: ViewName; label: string; icon: typeof Atom; description: string }[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, description: "Overview & status" },
-  { id: "modeler", label: "Plume Modeler", icon: Wind, description: "Dispersion calculations" },
-  { id: "isotopes", label: "Isotope Library", icon: BookOpen, description: "Radiological data" },
-  { id: "history", label: "History", icon: History, description: "Calculation log" },
+  { id: "dashboard", label: "Обзор", icon: LayoutDashboard, description: "Сводка и статус" },
+  { id: "modeler", label: "Моделирование", icon: Wind, description: "Расчёт выброса и доз" },
+  { id: "isotopes", label: "Радионуклиды", icon: BookOpen, description: "База изотопов" },
+  { id: "history", label: "Журнал", icon: History, description: "История расчётов" },
 ];
 
 export function Sidebar({ activeView, onNavigate }: SidebarProps) {
@@ -30,14 +30,11 @@ export function Sidebar({ activeView, onNavigate }: SidebarProps) {
           <Radiation className="w-6 h-6" style={{ color: "var(--accent)" }} />
         </div>
         <div className="min-w-0">
-          <div
-            className="text-sm font-bold tracking-tight"
-            style={{ color: "var(--text-primary)" }}
-          >
-            HotSpot
+          <div className="text-sm font-bold tracking-wide" style={{ color: "var(--text-primary)" }}>
+            AURA-RAD
           </div>
-          <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-            Dispersion Studio
+          <div className="text-xs truncate" style={{ color: "var(--text-tertiary)" }}>
+            Моделирование выбросов
           </div>
         </div>
       </div>
@@ -49,21 +46,21 @@ export function Sidebar({ activeView, onNavigate }: SidebarProps) {
           return (
             <button
               key={item.id}
+              type="button"
               onClick={() => onNavigate(item.id)}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-left transition-all duration-150 group ${
-                isActive ? "" : "hover:bg-opacity-50"
-              }`}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-left transition-colors"
               style={{
-                backgroundColor: isActive ? "rgba(6, 182, 212, 0.1)" : "transparent",
+                backgroundColor: isActive ? "rgba(6, 182, 212, 0.12)" : "transparent",
+                borderLeft: isActive ? "3px solid var(--accent)" : "3px solid transparent",
               }}
             >
               <Icon
-                className="w-5 h-5 flex-shrink-0 transition-colors"
+                className="w-5 h-5 flex-shrink-0"
                 style={{ color: isActive ? "var(--accent)" : "var(--text-tertiary)" }}
               />
               <div className="min-w-0">
                 <div
-                  className="text-sm font-medium"
+                  className="text-sm font-medium truncate"
                   style={{ color: isActive ? "var(--text-primary)" : "var(--text-secondary)" }}
                 >
                   {item.label}
@@ -79,11 +76,11 @@ export function Sidebar({ activeView, onNavigate }: SidebarProps) {
 
       <div className="px-4 py-3 border-t" style={{ borderColor: "var(--border-default)" }}>
         <div className="flex items-center gap-2 text-xs" style={{ color: "var(--text-tertiary)" }}>
-          <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-          <span>Engine ready</span>
+          <div className="w-2 h-2 rounded-full bg-green-500" />
+          <span>Модуль расчёта готов</span>
         </div>
-        <div className="text-xs mt-1" style={{ color: "var(--text-tertiary)" }}>
-          Offline mode · v1.0.0
+        <div className="text-[11px] mt-0.5" style={{ color: "var(--text-tertiary)" }}>
+          Автономный режим · v1.0.0
         </div>
       </div>
     </aside>

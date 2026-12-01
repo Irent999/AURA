@@ -483,16 +483,25 @@ export interface FireSmokeRig {
 }
 
 /**
- * Volumetric flame + rising wind-drifted smoke particle plume scaled strictly to unitScale.
+ * Volumetric flame + wind-drifted smoke/aerosol plume scaled strictly to unitScale,
+ * supporting distinct visual physics for all 4 scenarios:
+ * - continuous: steady fire + long wind-drifted plume
+ * - puff: cyclic expanding aerosol puffs detaching downwind
+ * - acute: intense rapid flames + heavy dark smoke + warning light
+ * - chronic: persistent low smoldering mist/haze
  */
-export function createFireSmokeRig(unitScale: number, radiusMeters: number): FireSmokeRig {
+export function createFireSmokeRig(
+  unitScale: number,
+  radiusMeters: number,
+  behavior: "continuous" | "puff" | "acute" | "chronic" = "continuous",
+): FireSmokeRig {
   const s = unitScale;
   const r = Math.max(2, radiusMeters) * s;
   const group = new THREE.Group();
   const tex = getSoftParticleTexture();
 
-  const FLAME_COUNT = 34;
-  const SMOKE_COUNT = 56;
+  const FLAME_COUNT = behavior === "chronic" ? 18 : 36;
+  const SMOKE_COUNT = behavior === "puff" ? 72 : 60;
 
   const flamePos = new Float32Array(FLAME_COUNT * 3);
   const flameSeeds = new Float32Array(FLAME_COUNT * 3);
@@ -504,7 +513,7 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
     flamePos[i * 3 + 2] = Math.sin(angle) * dist;
 
     flameSeeds[i * 3] = angle;
-    flameSeeds[i * 3 + 1] = 0.4 + ((i * 23) % 60) / 100;
+    flameSeeds[i * 3 + 1] = (behavior === "acute" ? 0.65 : 0.4) + ((i * 23) % 60) / 100;
     flameSeeds[i * 3 + 2] = dist;
   }
 
@@ -512,11 +521,11 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
   flameGeo.setAttribute("position", new THREE.BufferAttribute(flamePos, 3));
   const flameMat = new THREE.PointsMaterial({
     map: tex,
-    color: 0xff6b1a,
-    size: 4.8 * s,
+    color: behavior === "acute" ? 0xff4500 : behavior === "chronic" ? 0xf59e0b : 0xff6b1a,
+    size: (behavior === "acute" ? 5.6 : behavior === "chronic" ? 2.6 : 4.6) * s,
     sizeAttenuation: true,
     transparent: true,
-    opacity: 0.9,
+    opacity: behavior === "chronic" ? 0.48 : 0.9,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -535,20 +544,29 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
 
   const smokeGeo = new THREE.BufferGeometry();
   smokeGeo.setAttribute("position", new THREE.BufferAttribute(smokePos, 3));
+  const smokeColor =
+    behavior === "puff"
+      ? 0xfacc15
+      : behavior === "acute"
+        ? 0x1e293b
+        : behavior === "chronic"
+          ? 0x64748b
+          : 0x334155;
   const smokeMat = new THREE.PointsMaterial({
     map: tex,
-    color: 0x334155,
-    size: 9.5 * s,
+    color: smokeColor,
+    size: (behavior === "puff" ? 11.5 : behavior === "acute" ? 10.5 : 9.2) * s,
     sizeAttenuation: true,
     transparent: true,
-    opacity: 0.62,
+    opacity: behavior === "puff" ? 0.56 : 0.62,
     depthWrite: false,
   });
   const smokePoints = new THREE.Points(smokeGeo, smokeMat);
   smokePoints.frustumCulled = false;
   group.add(smokePoints);
 
-  const glowLight = new THREE.PointLight(0xff5a1f, 2.2, 42 * s, 1.5);
+  const glowColor = behavior === "puff" ? 0xf59e0b : 0xff5a1f;
+  const glowLight = new THREE.PointLight(glowColor, 2.2, 46 * s, 1.5);
   glowLight.position.set(0, 2.8 * s, 0);
   group.add(glowLight);
 
@@ -561,13 +579,20 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
   ) => {
     const clamped = Math.max(0, Math.min(1, intensity));
     flamePoints.visible = clamped > 0.02;
-    glowLight.intensity = clamped * (2.2 + Math.sin(elapsed * 13) * 0.45);
-    flameMat.opacity = clamped * 0.92;
-    flameMat.size = (2.4 + clamped * 3.0) * s;
+    const pulse =
+      behavior === "acute" ? Math.sin(elapsed * 18) * 0.8 : Math.sin(elapsed * 12) * 0.4;
+    glowLight.intensity = clamped * ((behavior === "acute" ? 3.1 : 2.0) + pulse);
+    flameMat.opacity = clamped * (behavior === "chronic" ? 0.45 : 0.92);
+    flameMat.size = ((behavior === "acute" ? 3.2 : 2.2) + clamped * 3.0) * s;
 
     // Extinguished fire turns briefly into light steam before vanishing
-    smokeMat.color.setHex(clamped > 0.05 ? 0x334155 : 0xcbd5e1);
-    smokeMat.opacity = clamped > 0.05 ? 0.25 + clamped * 0.45 : 0.14;
+    smokeMat.color.setHex(clamped > 0.05 ? smokeColor : 0xcbd5e1);
+    smokeMat.opacity =
+      clamped > 0.05
+        ? behavior === "chronic"
+          ? 0.28 + clamped * 0.25
+          : 0.25 + clamped * 0.45
+        : 0.14;
     smokePoints.visible = true;
 
     const fArr = (flameGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
@@ -578,28 +603,53 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
         const radDist = flameSeeds[i * 3 + 2]! * (0.4 + 0.6 * clamped);
         const hPhase = (elapsed * speed * 1.4 + i * 0.17) % 1;
         fArr[i * 3] = Math.cos(seedA + elapsed * 1.2) * radDist * (1 - hPhase * 0.55);
-        fArr[i * 3 + 1] = (0.5 + hPhase * (5.2 * clamped + 1.0)) * s;
+        fArr[i * 3 + 1] =
+          (0.4 + hPhase * ((behavior === "chronic" ? 2.4 : 5.4) * clamped + 0.8)) * s;
         fArr[i * 3 + 2] = Math.sin(seedA + elapsed * 1.2) * radDist * (1 - hPhase * 0.55);
       }
       flameGeo.getAttribute("position").needsUpdate = true;
     }
 
     const windRad = (windDirDeg * Math.PI) / 180;
-    const windDriftX = Math.sin(windRad) * Math.min(windSpeedMs, 14) * s;
-    const windDriftZ = -Math.cos(windRad) * Math.min(windSpeedMs, 14) * s;
+    const effectiveWind = Math.max(1.5, Math.min(windSpeedMs, 15));
+    const windDriftX = Math.sin(windRad) * effectiveWind * s;
+    const windDriftZ = -Math.cos(windRad) * effectiveWind * s;
     const sArr = (smokeGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
 
-    for (let i = 0; i < SMOKE_COUNT; i++) {
-      let life = smokeLife[i]! + dt * 0.22;
-      if (life >= 1) {
-        life -= 1;
+    if (behavior === "puff") {
+      // Discrete puff cycle every 6 seconds: cloud detaches, travels downwind, and expands
+      const cycle = (elapsed % 6.0) / 6.0;
+      const puffDistFactor = cycle * 7.5;
+      const puffRadius = (2.2 + cycle * 9.5) * s;
+      const puffCenterX = windDriftX * puffDistFactor;
+      const puffCenterY = (4.5 + cycle * 18.0) * s;
+      const puffCenterZ = windDriftZ * puffDistFactor;
+      smokeMat.opacity = clamped > 0.05 ? Math.sin(cycle * Math.PI) * 0.68 : 0.15;
+
+      for (let i = 0; i < SMOKE_COUNT; i++) {
+        const phi = i * 2.39996;
+        const cosTheta = 1 - ((i + 0.5) / SMOKE_COUNT) * 2;
+        const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+        const shell = 0.45 + 0.55 * (((i * 17) % 100) / 100);
+        sArr[i * 3] = puffCenterX + Math.cos(phi) * sinTheta * puffRadius * shell;
+        sArr[i * 3 + 1] = Math.max(1.2 * s, puffCenterY + cosTheta * puffRadius * 0.65 * shell);
+        sArr[i * 3 + 2] = puffCenterZ + Math.sin(phi) * sinTheta * puffRadius * shell;
       }
-      smokeLife[i] = life;
-      const spread = (0.6 + life * 4.5) * r;
-      const swirlAngle = i * 1.7 + elapsed * 0.7;
-      sArr[i * 3] = windDriftX * life * 4.2 + Math.cos(swirlAngle) * spread;
-      sArr[i * 3 + 1] = (2.2 + life * (16 + clamped * 16)) * s;
-      sArr[i * 3 + 2] = windDriftZ * life * 4.2 + Math.sin(swirlAngle) * spread;
+    } else {
+      const rate = behavior === "acute" ? 0.3 : behavior === "chronic" ? 0.14 : 0.22;
+      const driftSpan = behavior === "continuous" ? 6.2 : behavior === "chronic" ? 3.5 : 4.2;
+      for (let i = 0; i < SMOKE_COUNT; i++) {
+        let life = smokeLife[i]! + dt * rate;
+        if (life >= 1) {
+          life -= 1;
+        }
+        smokeLife[i] = life;
+        const spread = (0.6 + life * (behavior === "chronic" ? 6.2 : 4.5)) * r;
+        const swirlAngle = i * 1.7 + elapsed * 0.7;
+        sArr[i * 3] = windDriftX * life * driftSpan + Math.cos(swirlAngle) * spread;
+        sArr[i * 3 + 1] = (1.8 + life * ((behavior === "chronic" ? 8 : 16) + clamped * 16)) * s;
+        sArr[i * 3 + 2] = windDriftZ * life * driftSpan + Math.sin(swirlAngle) * spread;
+      }
     }
     smokeGeo.getAttribute("position").needsUpdate = true;
   };
@@ -612,6 +662,78 @@ export function createFireSmokeRig(unitScale: number, radiusMeters: number): Fir
       flameMat.dispose();
       smokeGeo.dispose();
       smokeMat.dispose();
+    },
+  };
+}
+
+export interface ContaminationZoneOverlayRig {
+  group: THREE.Group;
+  dispose: () => void;
+}
+
+/**
+ * Translucent ground deposition contour rings strictly scaled by unitScale
+ * for the Long-Term Chronic scenario (and subtle zone cues).
+ */
+export function createContaminationZoneOverlay(
+  unitScale: number,
+  radiusMeters: number,
+  windDirDeg: number,
+): ContaminationZoneOverlayRig {
+  const s = unitScale;
+  const group = new THREE.Group();
+  const disposables: { dispose: () => void }[] = [];
+
+  const ringSpecs = [
+    { factor: 0.35, color: 0xef4444, opacity: 0.24 },
+    { factor: 0.68, color: 0xf97316, opacity: 0.18 },
+    { factor: 1.0, color: 0xeab308, opacity: 0.14 },
+  ];
+
+  const windRad = (windDirDeg * Math.PI) / 180;
+  const shiftX = Math.sin(windRad) * radiusMeters * 0.28 * s;
+  const shiftZ = -Math.cos(windRad) * radiusMeters * 0.28 * s;
+
+  for (const spec of ringSpecs) {
+    const rOuter = radiusMeters * spec.factor * s;
+    const rInner = Math.max(0.2 * s, rOuter - 2.2 * s);
+    const ringGeo = new THREE.RingGeometry(rInner, rOuter, 48);
+    const fillGeo = new THREE.CircleGeometry(rOuter, 48);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: spec.opacity * 2.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: spec.opacity * 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    disposables.push(ringGeo, fillGeo, ringMat, fillMat);
+
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(shiftX * spec.factor, 0.12 * s, shiftZ * spec.factor);
+    ring.scale.set(1.0, 1.35, 1.0);
+    ring.rotation.z = -windRad;
+    group.add(ring);
+
+    const fill = new THREE.Mesh(fillGeo, fillMat);
+    fill.rotation.x = -Math.PI / 2;
+    fill.position.set(shiftX * spec.factor, 0.08 * s, shiftZ * spec.factor);
+    fill.scale.set(1.0, 1.35, 1.0);
+    fill.rotation.z = -windRad;
+    group.add(fill);
+  }
+
+  return {
+    group,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
     },
   };
 }
