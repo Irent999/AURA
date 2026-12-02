@@ -3,8 +3,6 @@ import path from "node:path";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
-const useHttps = process.env.VITE_HTTPS === "true" || process.env.HTTPS === "true";
-
 function resolveCustomHttps(): { key: Buffer; cert: Buffer } | undefined {
   const keyPath = process.env.SSL_KEY_FILE;
   const certPath = process.env.SSL_CERT_FILE;
@@ -20,28 +18,32 @@ function resolveCustomHttps(): { key: Buffer; cert: Buffer } | undefined {
   return undefined;
 }
 
-const customHttps = useHttps ? resolveCustomHttps() : undefined;
+const customHttps = resolveCustomHttps();
+const isManagedReverseProxy = Boolean(
+  process.env.K_SERVICE || process.env.CONTROL_PLANE_PORT || process.env.DISABLE_LOCAL_HTTPS,
+);
+const httpsConfig = customHttps ?? (isManagedReverseProxy ? undefined : (true as never));
 
 const xrHeaders = {
   "Permissions-Policy": "xr-spatial-tracking=(self), accelerometer=(self), gyroscope=(self)",
 };
 
 export default defineConfig({
-  plugins: useHttps && !customHttps ? [basicSsl()] : [],
+  plugins: customHttps || isManagedReverseProxy ? [] : [basicSsl()],
 
   vite: {
     server: {
-      host: "0.0.0.0",
+      ...(httpsConfig ? { https: httpsConfig } : {}),
+      host: true,
       port: 3000,
       allowedHosts: true,
       headers: xrHeaders,
-      ...(customHttps ? { https: customHttps } : {}),
     },
     preview: {
-      host: "0.0.0.0",
+      ...(httpsConfig ? { https: httpsConfig } : {}),
+      host: true,
       port: 3000,
       headers: xrHeaders,
-      ...(customHttps ? { https: customHttps } : {}),
     },
   },
 

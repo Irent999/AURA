@@ -113,23 +113,29 @@ export function computeDryDepositionDepletionFactor(
   const H = Math.max(0, effectiveHeight);
   const coeff = Math.sqrt(2 / Math.PI) * (depositionVelocityMs / u);
 
-  if (fastMode) {
-    const { sigmaZ } = calculateDispersionCoefficients(xDownwind * 0.5, stability);
-    const integrand = Math.exp(-0.5 * Math.pow(H / sigmaZ, 2)) / sigmaZ;
-    const exponent = -coeff * xDownwind * integrand;
-    return Math.max(0.01, Math.min(1.0, Math.exp(exponent)));
+  let integral = 0;
+  const xBreak = Math.min(xDownwind, 2.0);
+  const nearSteps = fastMode ? 2 : 4;
+  const nearDx = xBreak / nearSteps;
+  for (let s = 0; s < nearSteps; s++) {
+    const xMid = (s + 0.5) * nearDx;
+    const { sigmaZ } = calculateDispersionCoefficients(xMid, stability);
+    integral += (Math.exp(-0.5 * Math.pow(H / sigmaZ, 2)) / sigmaZ) * nearDx;
   }
 
-  // 8-step midpoint numerical quadrature over [0, xDownwind]
-  const steps = 8;
-  const dx = xDownwind / steps;
-  let integral = 0;
-  for (let s = 0; s < steps; s++) {
-    const xMid = (s + 0.5) * dx;
-    const { sigmaZ } = calculateDispersionCoefficients(xMid, stability);
-    integral += Math.exp(-0.5 * Math.pow(H / sigmaZ, 2)) / sigmaZ;
+  if (xDownwind > xBreak) {
+    const logSteps = fastMode ? 6 : 24;
+    const ratio = Math.pow(xDownwind / xBreak, 1 / logSteps);
+    let xPrev = xBreak;
+    for (let s = 0; s < logSteps; s++) {
+      const xNext = s === logSteps - 1 ? xDownwind : xPrev * ratio;
+      const dx = xNext - xPrev;
+      const xMid = 0.5 * (xPrev + xNext);
+      const { sigmaZ } = calculateDispersionCoefficients(xMid, stability);
+      integral += (Math.exp(-0.5 * Math.pow(H / sigmaZ, 2)) / sigmaZ) * dx;
+      xPrev = xNext;
+    }
   }
-  integral *= dx;
 
   return Math.max(0.005, Math.min(1.0, Math.exp(-coeff * integral)));
 }
@@ -175,12 +181,12 @@ export function calculateGaussianConcentration(
   const H = Math.max(0, effectiveHeight);
   const z = Math.max(0, zHeight);
 
-  if (mixingHeight > 0 && sigmaZ > 0.6 * mixingHeight) {
+  if (mixingHeight > 0 && sigmaZ > 0.8 * mixingHeight) {
     // Uniform vertical mixing between ground and planetary boundary layer lid
     verticalTerm = (Math.sqrt(2 * Math.PI) * sigmaZ) / mixingHeight;
   } else {
-    // Ground reflection + boundary lid reflections
-    const maxN = mixingHeight > 0 ? 2 : 0;
+    // Ground reflection + boundary lid image reflections (n = -3..3) for continuity at 0.8*mixingHeight
+    const maxN = mixingHeight > 0 ? 3 : 0;
     for (let n = -maxN; n <= maxN; n++) {
       const zShift = 2 * n * mixingHeight;
       const term1 = Math.exp(-0.5 * Math.pow((z - H + zShift) / sigmaZ, 2));

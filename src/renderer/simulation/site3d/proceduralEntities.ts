@@ -95,17 +95,19 @@ export interface FireTruckRig {
   rearCouplingMat: THREE.MeshStandardMaterial;
   beaconBlueMat: THREE.MeshStandardMaterial;
   beaconRedMat: THREE.MeshStandardMaterial;
-  beaconBlueLight: THREE.PointLight;
-  beaconRedLight: THREE.PointLight;
   dispose: () => void;
 }
 
 /**
- * Composite KAMAZ AC-40 fire truck scaled strictly to real-world meters * unitScale:
- * Length ~8.2 m, Width ~2.5 m, Height ~3.2 m, bottom-center pivoted at y = 0.
- * Includes rear pump outlet socket & hose reel for dismounted hose firefighting.
+ * Realistic AC-40 fire truck rig: uses the extracted 3D assembly vehicle (CAD 201 · 0373..0391)
+ * normalized to +Z forward, bottom-center pivot (0, 0, 0), and 8.0 m * unitScale length,
+ * augmented with interactive roof monitor turret, rear pump hose coupling, headlights, and strobe beacons.
+ * Falls back to detailed procedural AC-40 geometry if no template is supplied.
  */
-export function createFireTruckRig(unitScale: number): FireTruckRig {
+export function createFireTruckRig(
+  unitScale: number,
+  modelTemplate?: THREE.Group | null,
+): FireTruckRig {
   const s = unitScale;
   const group = new THREE.Group();
   group.name = "MCHS_FireTruck";
@@ -120,12 +122,6 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
     return m;
   };
 
-  const redPaint = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.25 }),
-  );
-  const whiteStripe = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, metalness: 0.1 }),
-  );
   const darkChassis = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7, metalness: 0.4 }),
   );
@@ -143,15 +139,6 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
       roughness: 0.35,
       metalness: 0.65,
     }),
-  );
-  const hoseCoilMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.65, metalness: 0.08 }),
-  );
-  const glassMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.8 }),
-  );
-  const tireMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.88, metalness: 0.05 }),
   );
   const headlightMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -178,176 +165,223 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
     }),
   );
 
-  // Lower frame (ground clearance 0.45m)
-  const chassis = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.3 * s, 0.45 * s, 7.8 * s)),
-    darkChassis,
-  );
-  chassis.position.set(0, 0.65 * s, 0);
-  chassis.castShadow = true;
-  group.add(chassis);
+  let rearZ = -4.06 * s;
+  let frontZ = 3.92 * s;
+  let roofY = 3.12 * s;
+  const wheels: THREE.Mesh[] = [];
 
-  // Front crew cab (+Z is forward)
-  const cab = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.42 * s, 2.05 * s, 2.35 * s)),
-    redPaint,
-  );
-  cab.position.set(0, 1.88 * s, 2.55 * s);
-  cab.castShadow = true;
-  group.add(cab);
+  if (modelTemplate) {
+    const glbModel = modelTemplate.clone(true);
+    glbModel.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        if (Array.isArray(obj.material)) {
+          obj.material = obj.material.map((m) => trackMat(m.clone()));
+        } else if (obj.material) {
+          obj.material = trackMat(obj.material.clone());
+        }
+      }
+    });
+    group.add(glbModel);
+    glbModel.updateMatrixWorld(true);
 
-  // White MCHS stripe
-  const stripe = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.46 * s, 0.28 * s, 7.65 * s)),
-    whiteStripe,
-  );
-  stripe.position.set(0, 1.48 * s, -0.02 * s);
-  group.add(stripe);
+    const glbBox = new THREE.Box3().setFromObject(glbModel);
+    if (!glbBox.isEmpty()) {
+      rearZ = glbBox.min.z;
+      frontZ = glbBox.max.z;
+      roofY = glbBox.max.y;
+    }
 
-  // Windshield
-  const windshield = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.18 * s, 0.85 * s, 0.1 * s)),
-    glassMat,
-  );
-  windshield.position.set(0, 2.25 * s, 3.71 * s);
-  group.add(windshield);
+    // Subtle headlight & rear discharge socket aligned to real GLB body bounds
+    const hlGeo = trackGeom(new THREE.BoxGeometry(0.28 * s, 0.16 * s, 0.06 * s));
+    for (const side of [-0.88, 0.88]) {
+      const hl = new THREE.Mesh(hlGeo, headlightMat);
+      hl.position.set(side * s, 0.98 * s, frontZ - 0.04 * s);
+      group.add(hl);
+    }
+  } else {
+    const redPaint = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.25 }),
+    );
+    const whiteStripe = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, metalness: 0.1 }),
+    );
+    const hoseCoilMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.65, metalness: 0.08 }),
+    );
+    const glassMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.8 }),
+    );
+    const tireMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.88, metalness: 0.05 }),
+    );
 
-  // Rear tank & pump body
-  const tankBody = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.44 * s, 2.1 * s, 5.15 * s)),
-    redPaint,
-  );
-  tankBody.position.set(0, 1.92 * s, -1.35 * s);
-  tankBody.castShadow = true;
-  group.add(tankBody);
+    // Lower frame
+    const chassis = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.3 * s, 0.45 * s, 7.8 * s)),
+      darkChassis,
+    );
+    chassis.position.set(0, 0.65 * s, 0);
+    chassis.castShadow = true;
+    group.add(chassis);
 
-  // Side silver equipment shutters
-  const shutters = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.48 * s, 1.15 * s, 3.9 * s)),
-    shutterMetal,
-  );
-  shutters.position.set(0, 1.85 * s, -1.3 * s);
-  group.add(shutters);
+    // Front crew cab (+Z is forward)
+    const cab = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.42 * s, 2.05 * s, 2.35 * s)),
+      redPaint,
+    );
+    cab.position.set(0, 1.88 * s, 2.55 * s);
+    cab.castShadow = true;
+    group.add(cab);
 
-  // Rear Pump Compartment Panel + Coiled Fire Hose Reel + Discharge Valve
-  const pumpPanel = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(1.95 * s, 1.35 * s, 0.12 * s)),
-    shutterMetal,
-  );
-  pumpPanel.position.set(0, 1.42 * s, -3.95 * s);
-  group.add(pumpPanel);
+    // Radiator grille + bumper
+    const grille = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(1.45 * s, 0.62 * s, 0.08 * s)),
+      darkChassis,
+    );
+    grille.position.set(0, 1.18 * s, 3.74 * s);
+    group.add(grille);
 
-  const hoseDrum = new THREE.Mesh(
-    trackGeom(new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 0.42 * s, 14)),
-    hoseCoilMat,
-  );
-  hoseDrum.rotation.z = Math.PI / 2;
-  hoseDrum.position.set(-0.42 * s, 1.32 * s, -4.08 * s);
-  group.add(hoseDrum);
+    const stripe = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.46 * s, 0.28 * s, 7.65 * s)),
+      whiteStripe,
+    );
+    stripe.position.set(0, 1.48 * s, -0.02 * s);
+    group.add(stripe);
 
+    const windshield = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.18 * s, 0.85 * s, 0.1 * s)),
+      glassMat,
+    );
+    windshield.position.set(0, 2.25 * s, 3.71 * s);
+    group.add(windshield);
+
+    const tankBody = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.44 * s, 2.1 * s, 5.15 * s)),
+      redPaint,
+    );
+    tankBody.position.set(0, 1.92 * s, -1.35 * s);
+    tankBody.castShadow = true;
+    group.add(tankBody);
+
+    const shutters = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.48 * s, 1.15 * s, 3.9 * s)),
+      shutterMetal,
+    );
+    shutters.position.set(0, 1.85 * s, -1.3 * s);
+    group.add(shutters);
+
+    const pumpPanel = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(1.95 * s, 1.35 * s, 0.12 * s)),
+      shutterMetal,
+    );
+    pumpPanel.position.set(0, 1.42 * s, -3.95 * s);
+    group.add(pumpPanel);
+
+    const hoseDrum = new THREE.Mesh(
+      trackGeom(new THREE.CylinderGeometry(0.36 * s, 0.36 * s, 0.42 * s, 14)),
+      hoseCoilMat,
+    );
+    hoseDrum.rotation.z = Math.PI / 2;
+    hoseDrum.position.set(-0.42 * s, 1.32 * s, -4.08 * s);
+    group.add(hoseDrum);
+
+    const bumper = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(2.48 * s, 0.35 * s, 0.35 * s)),
+      darkChassis,
+    );
+    bumper.position.set(0, 0.78 * s, 3.88 * s);
+    group.add(bumper);
+
+    const hlGeo = trackGeom(new THREE.BoxGeometry(0.32 * s, 0.2 * s, 0.08 * s));
+    for (const side of [-0.85, 0.85]) {
+      const hl = new THREE.Mesh(hlGeo, headlightMat);
+      hl.position.set(side * s, 1.12 * s, 3.76 * s);
+      group.add(hl);
+    }
+
+    const ladder = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(0.95 * s, 0.18 * s, 4.4 * s)),
+      shutterMetal,
+    );
+    ladder.position.set(-0.45 * s, 3.06 * s, -1.4 * s);
+    group.add(ladder);
+
+    const barBase = new THREE.Mesh(
+      trackGeom(new THREE.BoxGeometry(1.75 * s, 0.12 * s, 0.36 * s)),
+      darkChassis,
+    );
+    barBase.position.set(0, 2.97 * s, 2.85 * s);
+    group.add(barBase);
+
+    const wheelGeo = trackGeom(new THREE.CylinderGeometry(0.52 * s, 0.52 * s, 0.34 * s, 14));
+    wheelGeo.rotateZ(Math.PI / 2);
+    const wheelZPositions = [2.45 * s, -1.2 * s, -2.55 * s];
+    for (const wz of wheelZPositions) {
+      for (const side of [-1.08 * s, 1.08 * s]) {
+        const wheel = new THREE.Mesh(wheelGeo, tireMat);
+        wheel.position.set(side, 0.52 * s, wz);
+        wheel.castShadow = true;
+        group.add(wheel);
+        wheels.push(wheel);
+      }
+    }
+  }
+
+  // Rear discharge valve + glowing brass coupling + hose tether socket
   const dischargeValve = new THREE.Mesh(
-    trackGeom(new THREE.CylinderGeometry(0.11 * s, 0.12 * s, 0.24 * s, 12)),
+    trackGeom(new THREE.CylinderGeometry(0.11 * s, 0.12 * s, 0.22 * s, 12)),
     brassMat,
   );
   dischargeValve.rotation.x = Math.PI / 2;
-  dischargeValve.position.set(0.35 * s, 1.15 * s, -4.06 * s);
+  dischargeValve.position.set(0.35 * s, 1.08 * s, rearZ - 0.03 * s);
   group.add(dischargeValve);
 
   const couplingCollar = new THREE.Mesh(
     trackGeom(new THREE.TorusGeometry(0.13 * s, 0.04 * s, 8, 16)),
     rearCouplingMat,
   );
-  couplingCollar.position.set(0.35 * s, 1.15 * s, -4.18 * s);
+  couplingCollar.position.set(0.35 * s, 1.08 * s, rearZ - 0.14 * s);
   group.add(couplingCollar);
 
   const rearHoseSocket = new THREE.Object3D();
-  rearHoseSocket.position.set(0.35 * s, 1.15 * s, -4.2 * s);
+  rearHoseSocket.position.set(0.35 * s, 1.08 * s, rearZ - 0.16 * s);
   group.add(rearHoseSocket);
 
-  // Front bumper + headlights
-  const bumper = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(2.48 * s, 0.35 * s, 0.35 * s)),
-    darkChassis,
-  );
-  bumper.position.set(0, 0.78 * s, 3.88 * s);
-  group.add(bumper);
-
-  const hlGeo = trackGeom(new THREE.BoxGeometry(0.32 * s, 0.2 * s, 0.08 * s));
-  for (const side of [-0.85, 0.85]) {
-    const hl = new THREE.Mesh(hlGeo, headlightMat);
-    hl.position.set(side * s, 1.12 * s, 3.76 * s);
-    group.add(hl);
-  }
-
-  // Roof ladder rails
-  const ladder = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(0.95 * s, 0.18 * s, 4.4 * s)),
-    shutterMetal,
-  );
-  ladder.position.set(-0.45 * s, 3.06 * s, -1.4 * s);
-  group.add(ladder);
-
-  // Lightbar & twin emergency beacons on cab roof
-  const barBase = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(1.75 * s, 0.12 * s, 0.36 * s)),
-    darkChassis,
-  );
-  barBase.position.set(0, 2.97 * s, 2.85 * s);
-  group.add(barBase);
-
-  const beaconGeo = trackGeom(new THREE.CylinderGeometry(0.16 * s, 0.18 * s, 0.22 * s, 12));
+  // Twin pulsing blue/red cab beacons mounted on the cab lightbar
+  const beaconZ = frontZ - 0.92 * s;
+  const beaconY = roofY + 0.04 * s;
+  const beaconGeo = trackGeom(new THREE.CylinderGeometry(0.15 * s, 0.17 * s, 0.2 * s, 10));
   const blueCap = new THREE.Mesh(beaconGeo, beaconBlueMat);
-  blueCap.position.set(-0.62 * s, 3.12 * s, 2.85 * s);
+  blueCap.position.set(-0.6 * s, beaconY, beaconZ);
   group.add(blueCap);
 
   const redCap = new THREE.Mesh(beaconGeo, beaconRedMat);
-  redCap.position.set(0.62 * s, 3.12 * s, 2.85 * s);
+  redCap.position.set(0.6 * s, beaconY, beaconZ);
   group.add(redCap);
-
-  const beaconBlueLight = new THREE.PointLight(0x3b82f6, 0, 30 * s, 1.5);
-  beaconBlueLight.position.set(-0.62 * s, 3.45 * s, 2.85 * s);
-  group.add(beaconBlueLight);
-
-  const beaconRedLight = new THREE.PointLight(0xef4444, 0, 30 * s, 1.5);
-  beaconRedLight.position.set(0.62 * s, 3.45 * s, 2.85 * s);
-  group.add(beaconRedLight);
 
   // Roof water monitor turret
   const monitorPivot = new THREE.Group();
-  monitorPivot.position.set(0.55 * s, 3.05 * s, 0.7 * s);
+  monitorPivot.position.set(0.45 * s, roofY - 0.06 * s, 0.45 * s);
   const turretBase = new THREE.Mesh(
-    trackGeom(new THREE.CylinderGeometry(0.18 * s, 0.22 * s, 0.35 * s, 10)),
+    trackGeom(new THREE.CylinderGeometry(0.16 * s, 0.2 * s, 0.32 * s, 10)),
     shutterMetal,
   );
   monitorPivot.add(turretBase);
 
   const barrel = new THREE.Mesh(
-    trackGeom(new THREE.CylinderGeometry(0.08 * s, 0.11 * s, 0.95 * s, 10)),
+    trackGeom(new THREE.CylinderGeometry(0.075 * s, 0.1 * s, 0.88 * s, 10)),
     shutterMetal,
   );
   barrel.rotation.x = Math.PI / 2 - 0.15;
-  barrel.position.set(0, 0.24 * s, 0.42 * s);
+  barrel.position.set(0, 0.22 * s, 0.38 * s);
   monitorPivot.add(barrel);
 
   const nozzleTip = new THREE.Object3D();
-  nozzleTip.position.set(0, 0.32 * s, 0.9 * s);
+  nozzleTip.position.set(0, 0.3 * s, 0.82 * s);
   monitorPivot.add(nozzleTip);
   group.add(monitorPivot);
-
-  // 6 Wheels
-  const wheelGeo = trackGeom(new THREE.CylinderGeometry(0.52 * s, 0.52 * s, 0.34 * s, 14));
-  wheelGeo.rotateZ(Math.PI / 2);
-  const wheelZPositions = [2.45 * s, -1.2 * s, -2.55 * s];
-  const wheels: THREE.Mesh[] = [];
-  for (const wz of wheelZPositions) {
-    for (const side of [-1.08 * s, 1.08 * s]) {
-      const wheel = new THREE.Mesh(wheelGeo, tireMat);
-      wheel.position.set(side, 0.52 * s, wz);
-      wheel.castShadow = true;
-      group.add(wheel);
-      wheels.push(wheel);
-    }
-  }
 
   return {
     group,
@@ -358,8 +392,6 @@ export function createFireTruckRig(unitScale: number): FireTruckRig {
     rearCouplingMat,
     beaconBlueMat,
     beaconRedMat,
-    beaconBlueLight,
-    beaconRedLight,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },
@@ -892,8 +924,8 @@ export interface DynamicFireHoseRig {
  */
 export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig {
   const s = unitScale;
-  const SEGMENTS = 24;
-  const RADIAL = 8;
+  const SEGMENTS = 14;
+  const RADIAL = 6;
   const HOSE_RADIUS = 0.048 * s;
 
   const vertCount = (SEGMENTS + 1) * RADIAL;
@@ -924,7 +956,7 @@ export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.visible = false;
   mesh.frustumCulled = false;
-  mesh.castShadow = true;
+  mesh.castShadow = false;
 
   // Scratch vectors (zero GC)
   const centerPts: THREE.Vector3[] = Array.from(
@@ -935,6 +967,8 @@ export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig 
   const _side = new THREE.Vector3();
   const _up = new THREE.Vector3();
   const _worldUp = new THREE.Vector3(0, 1, 0);
+  const _lastStart = new THREE.Vector3(NaN, NaN, NaN);
+  const _lastEnd = new THREE.Vector3(NaN, NaN, NaN);
 
   const update = (
     active: boolean,
@@ -945,6 +979,15 @@ export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig 
     mesh.visible = active;
     if (!active) return;
 
+    if (
+      _lastStart.distanceToSquared(startWorld) < 1e-8 &&
+      _lastEnd.distanceToSquared(endWorld) < 1e-8
+    ) {
+      return;
+    }
+    _lastStart.copy(startWorld);
+    _lastEnd.copy(endWorld);
+
     const totalDist = startWorld.distanceTo(endWorld);
     const sagAmount = Math.min(1.4 * s, totalDist * 0.25);
 
@@ -952,7 +995,6 @@ export function createDynamicFireHoseRig(unitScale: number): DynamicFireHoseRig 
       const t = i / SEGMENTS;
       const pt = centerPts[i]!;
       pt.lerpVectors(startWorld, endWorld, t);
-      // Natural gravity catenary drape resting smoothly on the pavement
       const sag = Math.sin(t * Math.PI) * sagAmount;
       pt.y = Math.max(groundY + HOSE_RADIUS * 1.15, pt.y - sag);
     }
@@ -1008,147 +1050,147 @@ export interface HumanFigureRig {
   dispose: () => void;
 }
 
-/**
- * Articulated human figure (1.75 m tall scaled strictly to unitScale, bottom-center pivoted).
- * Player figure carries a yellow Dosimeter in left hand and Extinguisher / Nozzle in right hand.
- */
-export function createHumanFigureRig(
-  unitScale: number,
-  variant: "player" | "worker",
-): HumanFigureRig {
-  const s = unitScale;
-  const group = new THREE.Group();
-  group.name = variant === "player" ? "MCHS_Player" : "NPP_Worker_NPC";
+interface SharedHumanAssets {
+  legGeo: THREE.BoxGeometry;
+  torsoGeo: THREE.BoxGeometry;
+  vestGeo: THREE.BoxGeometry;
+  headGeo: THREE.SphereGeometry;
+  helmetGeo: THREE.SphereGeometry;
+  armGeo: THREE.BoxGeometry;
+  dosGeo: THREE.BoxGeometry;
+  extCanGeo: THREE.CylinderGeometry;
+  materials: Record<
+    "player" | "worker",
+    {
+      suitMat: THREE.MeshStandardMaterial;
+      pantsMat: THREE.MeshStandardMaterial;
+      helmetMat: THREE.MeshStandardMaterial;
+    }
+  >;
+  vestMat: THREE.MeshStandardMaterial;
+  skinMat: THREE.MeshStandardMaterial;
+  dosMat: THREE.MeshStandardMaterial;
+  canMat: THREE.MeshStandardMaterial;
+}
 
-  const disposables: { dispose: () => void }[] = [];
-  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
-    disposables.push(g);
-    return g;
-  };
-  const trackMat = <T extends THREE.Material>(m: T): T => {
-    disposables.push(m);
-    return m;
-  };
+let sharedHumanAssets: SharedHumanAssets | null = null;
 
-  const suitMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: variant === "player" ? 0x1d4ed8 : 0xf97316,
-      roughness: 0.65,
-    }),
-  );
-  const pantsMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: variant === "player" ? 0x1e293b : 0x334155,
-      roughness: 0.78,
-    }),
-  );
-  const vestMat = trackMat(
-    new THREE.MeshStandardMaterial({
+function getSharedHumanAssets(): SharedHumanAssets {
+  if (sharedHumanAssets) return sharedHumanAssets;
+  sharedHumanAssets = {
+    legGeo: new THREE.BoxGeometry(0.16, 0.82, 0.18),
+    torsoGeo: new THREE.BoxGeometry(0.42, 0.58, 0.24),
+    vestGeo: new THREE.BoxGeometry(0.44, 0.26, 0.26),
+    headGeo: new THREE.SphereGeometry(0.13, 8, 6),
+    helmetGeo: new THREE.SphereGeometry(0.15, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    armGeo: new THREE.BoxGeometry(0.13, 0.56, 0.14),
+    dosGeo: new THREE.BoxGeometry(0.1, 0.06, 0.18),
+    extCanGeo: new THREE.CylinderGeometry(0.08, 0.08, 0.42, 8),
+    materials: {
+      player: {
+        suitMat: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.65 }),
+        pantsMat: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78 }),
+        helmetMat: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }),
+      },
+      worker: {
+        suitMat: new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.65 }),
+        pantsMat: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78 }),
+        helmetMat: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3 }),
+      },
+    },
+    vestMat: new THREE.MeshStandardMaterial({
       color: 0xeab308,
       emissive: 0xca8a04,
       emissiveIntensity: 0.25,
       roughness: 0.45,
     }),
-  );
-  const skinMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.75 }));
-  const helmetMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: variant === "player" ? 0xf8fafc : 0xfacc15,
-      roughness: 0.3,
-    }),
-  );
+    skinMat: new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.75 }),
+    dosMat: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 }),
+    canMat: new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 }),
+  };
+  return sharedHumanAssets;
+}
+
+/**
+ * Articulated human figure (1.75 m tall scaled strictly via group.scale = unitScale, bottom-center pivoted).
+ * Reuses shared module geometries and materials across all NPCs to minimize GPU draw/memory overhead.
+ */
+export function createHumanFigureRig(
+  unitScale: number,
+  variant: "player" | "worker",
+): HumanFigureRig {
+  const assets = getSharedHumanAssets();
+  const mats = assets.materials[variant];
+  const group = new THREE.Group();
+  group.name = variant === "player" ? "MCHS_Player" : "NPP_Worker_NPC";
+  group.scale.setScalar(unitScale);
 
   // Legs
-  const legGeo = trackGeom(new THREE.BoxGeometry(0.16 * s, 0.82 * s, 0.18 * s));
   const leftLegPivot = new THREE.Group();
-  leftLegPivot.position.set(-0.11 * s, 0.85 * s, 0);
-  const leftLeg = new THREE.Mesh(legGeo, pantsMat);
-  leftLeg.position.y = -0.41 * s;
-  leftLeg.castShadow = true;
+  leftLegPivot.position.set(-0.11, 0.85, 0);
+  const leftLeg = new THREE.Mesh(assets.legGeo, mats.pantsMat);
+  leftLeg.position.y = -0.41;
   leftLegPivot.add(leftLeg);
   group.add(leftLegPivot);
 
   const rightLegPivot = new THREE.Group();
-  rightLegPivot.position.set(0.11 * s, 0.85 * s, 0);
-  const rightLeg = new THREE.Mesh(legGeo, pantsMat);
-  rightLeg.position.y = -0.41 * s;
-  rightLeg.castShadow = true;
+  rightLegPivot.position.set(0.11, 0.85, 0);
+  const rightLeg = new THREE.Mesh(assets.legGeo, mats.pantsMat);
+  rightLeg.position.y = -0.41;
   rightLegPivot.add(rightLeg);
   group.add(rightLegPivot);
 
   // Torso
-  const torso = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(0.42 * s, 0.58 * s, 0.24 * s)),
-    suitMat,
-  );
-  torso.position.set(0, 1.15 * s, 0);
-  torso.castShadow = true;
+  const torso = new THREE.Mesh(assets.torsoGeo, mats.suitMat);
+  torso.position.set(0, 1.15, 0);
   group.add(torso);
 
-  const vest = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(0.44 * s, 0.26 * s, 0.26 * s)),
-    vestMat,
-  );
-  vest.position.set(0, 1.18 * s, 0);
+  const vest = new THREE.Mesh(assets.vestGeo, assets.vestMat);
+  vest.position.set(0, 1.18, 0);
   group.add(vest);
 
   // Head + Helmet
-  const head = new THREE.Mesh(trackGeom(new THREE.SphereGeometry(0.13 * s, 10, 10)), skinMat);
-  head.position.set(0, 1.57 * s, 0);
+  const head = new THREE.Mesh(assets.headGeo, assets.skinMat);
+  head.position.set(0, 1.57, 0);
   group.add(head);
 
-  const helmet = new THREE.Mesh(
-    trackGeom(new THREE.SphereGeometry(0.15 * s, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58)),
-    helmetMat,
-  );
-  helmet.position.set(0, 1.61 * s, 0);
-  helmet.castShadow = true;
+  const helmet = new THREE.Mesh(assets.helmetGeo, mats.helmetMat);
+  helmet.position.set(0, 1.61, 0);
   group.add(helmet);
 
   // Arms
-  const armGeo = trackGeom(new THREE.BoxGeometry(0.13 * s, 0.56 * s, 0.14 * s));
   const leftArmPivot = new THREE.Group();
-  leftArmPivot.position.set(-0.29 * s, 1.38 * s, 0);
-  const leftArm = new THREE.Mesh(armGeo, suitMat);
-  leftArm.position.y = -0.25 * s;
+  leftArmPivot.position.set(-0.29, 1.38, 0);
+  const leftArm = new THREE.Mesh(assets.armGeo, mats.suitMat);
+  leftArm.position.y = -0.25;
   leftArmPivot.add(leftArm);
   group.add(leftArmPivot);
 
   const rightArmPivot = new THREE.Group();
-  rightArmPivot.position.set(0.29 * s, 1.38 * s, 0);
-  const rightArm = new THREE.Mesh(armGeo, suitMat);
-  rightArm.position.y = -0.25 * s;
+  rightArmPivot.position.set(0.29, 1.38, 0);
+  const rightArm = new THREE.Mesh(assets.armGeo, mats.suitMat);
+  rightArm.position.y = -0.25;
   rightArmPivot.add(rightArm);
   group.add(rightArmPivot);
 
   let extinguisherTip: THREE.Object3D | null = null;
   let hoseTail: THREE.Object3D | null = null;
   if (variant === "player") {
-    // Yellow Dosimeter on left arm
-    const dosMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 }));
-    const dos = new THREE.Mesh(
-      trackGeom(new THREE.BoxGeometry(0.1 * s, 0.06 * s, 0.18 * s)),
-      dosMat,
-    );
-    dos.position.set(0, -0.45 * s, 0.14 * s);
+    const dos = new THREE.Mesh(assets.dosGeo, assets.dosMat);
+    dos.position.set(0, -0.45, 0.14);
     leftArmPivot.add(dos);
 
-    // Red Extinguisher / Nozzle on right arm
-    const canMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 }));
-    const extCan = new THREE.Mesh(
-      trackGeom(new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 0.42 * s, 10)),
-      canMat,
-    );
+    const extCan = new THREE.Mesh(assets.extCanGeo, assets.canMat);
     extCan.rotation.x = Math.PI / 2 - 0.35;
-    extCan.position.set(0.04 * s, -0.35 * s, 0.22 * s);
+    extCan.position.set(0.04, -0.35, 0.22);
     rightArmPivot.add(extCan);
 
     extinguisherTip = new THREE.Object3D();
-    extinguisherTip.position.set(0.04 * s, -0.28 * s, 0.45 * s);
+    extinguisherTip.position.set(0.04, -0.28, 0.45);
     rightArmPivot.add(extinguisherTip);
 
     hoseTail = new THREE.Object3D();
-    hoseTail.position.set(0.04 * s, -0.42 * s, 0.02 * s);
+    hoseTail.position.set(0.04, -0.42, 0.02);
     rightArmPivot.add(hoseTail);
   }
 
@@ -1160,9 +1202,8 @@ export function createHumanFigureRig(
     rightArmPivot,
     extinguisherTip,
     hoseTail,
-    dispose: () => {
-      for (const d of disposables) d.dispose();
-    },
+    // Shared assets are cached across scenario resets
+    dispose: () => {},
   };
 }
 
@@ -1171,71 +1212,67 @@ export interface ExitGateRig {
   dispose: () => void;
 }
 
-/**
- * Illuminated evacuation exit arch (4.5 m wide x 3.8 m high scaled by unitScale).
- */
-export function createEmergencyExitGate(unitScale: number): ExitGateRig {
-  const s = unitScale;
-  const group = new THREE.Group();
-  group.name = "Emergency_Exit_Gate";
+let sharedExitGateAssets: {
+  frameMat: THREE.MeshStandardMaterial;
+  signMat: THREE.MeshStandardMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+  pillarGeo: THREE.BoxGeometry;
+  headerGeo: THREE.BoxGeometry;
+  ringGeo: THREE.RingGeometry;
+} | null = null;
 
-  const disposables: { dispose: () => void }[] = [];
-  const trackGeom = <T extends THREE.BufferGeometry>(g: T): T => {
-    disposables.push(g);
-    return g;
-  };
-  const trackMat = <T extends THREE.Material>(m: T): T => {
-    disposables.push(m);
-    return m;
-  };
-
-  const frameMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4 }));
-  const signMat = trackMat(
-    new THREE.MeshStandardMaterial({
+function getSharedExitGateAssets() {
+  if (sharedExitGateAssets) return sharedExitGateAssets;
+  sharedExitGateAssets = {
+    frameMat: new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4 }),
+    signMat: new THREE.MeshStandardMaterial({
       color: 0x22c55e,
       emissive: 0x16a34a,
       emissiveIntensity: 1.8,
       roughness: 0.25,
     }),
-  );
-  const ringMat = trackMat(
-    new THREE.MeshBasicMaterial({
+    ringMat: new THREE.MeshBasicMaterial({
       color: 0x22c55e,
       transparent: true,
       opacity: 0.45,
       side: THREE.DoubleSide,
     }),
-  );
+    pillarGeo: new THREE.BoxGeometry(0.32, 3.8, 0.32),
+    headerGeo: new THREE.BoxGeometry(4.85, 0.72, 0.36),
+    ringGeo: new THREE.RingGeometry(2.4, 2.85, 18),
+  };
+  return sharedExitGateAssets;
+}
 
-  const pillarGeo = trackGeom(new THREE.BoxGeometry(0.32 * s, 3.8 * s, 0.32 * s));
-  const leftPillar = new THREE.Mesh(pillarGeo, frameMat);
-  leftPillar.position.set(-2.25 * s, 1.9 * s, 0);
+/**
+ * Illuminated evacuation exit arch (4.5 m wide x 3.8 m high scaled by unitScale), sharing geometry/materials.
+ */
+export function createEmergencyExitGate(unitScale: number): ExitGateRig {
+  const assets = getSharedExitGateAssets();
+  const group = new THREE.Group();
+  group.name = "Emergency_Exit_Gate";
+  group.scale.setScalar(unitScale);
+
+  const leftPillar = new THREE.Mesh(assets.pillarGeo, assets.frameMat);
+  leftPillar.position.set(-2.25, 1.9, 0);
   group.add(leftPillar);
 
-  const rightPillar = new THREE.Mesh(pillarGeo, frameMat);
-  rightPillar.position.set(2.25 * s, 1.9 * s, 0);
+  const rightPillar = new THREE.Mesh(assets.pillarGeo, assets.frameMat);
+  rightPillar.position.set(2.25, 1.9, 0);
   group.add(rightPillar);
 
-  const header = new THREE.Mesh(
-    trackGeom(new THREE.BoxGeometry(4.85 * s, 0.72 * s, 0.36 * s)),
-    signMat,
-  );
-  header.position.set(0, 3.65 * s, 0);
+  const header = new THREE.Mesh(assets.headerGeo, assets.signMat);
+  header.position.set(0, 3.65, 0);
   group.add(header);
 
-  const beaconRing = new THREE.Mesh(
-    trackGeom(new THREE.RingGeometry(2.4 * s, 2.85 * s, 28)),
-    ringMat,
-  );
+  const beaconRing = new THREE.Mesh(assets.ringGeo, assets.ringMat);
   beaconRing.rotation.x = -Math.PI / 2;
-  beaconRing.position.y = 0.08 * s;
+  beaconRing.position.y = 0.08;
   group.add(beaconRing);
 
   return {
     group,
-    dispose: () => {
-      for (const d of disposables) d.dispose();
-    },
+    dispose: () => {},
   };
 }
 
@@ -1271,12 +1308,12 @@ export function createFireSmokeRig(
   const smokeTex = getSmokeParticleTexture();
 
   const FLAME_COUNT =
-    behavior === "acute" ? 84 : behavior === "continuous" ? 64 : behavior === "puff" ? 56 : 32;
+    behavior === "acute" ? 24 : behavior === "continuous" ? 18 : behavior === "puff" ? 18 : 10;
   const SMOKE_COUNT =
-    behavior === "acute" ? 115 : behavior === "puff" ? 100 : behavior === "continuous" ? 95 : 85;
+    behavior === "acute" ? 32 : behavior === "puff" ? 28 : behavior === "continuous" ? 26 : 22;
 
   // --- 1. Luminous Base Ember Pool ---
-  const baseGlowGeo = new THREE.CircleGeometry(r * 1.15, 24);
+  const baseGlowGeo = new THREE.CircleGeometry(r * 1.15, 16);
   const baseGlowMat = new THREE.MeshBasicMaterial({
     map: flameTex,
     color: behavior === "acute" ? 0xff7700 : 0xff9a1f,
@@ -1299,7 +1336,7 @@ export function createFireSmokeRig(
   const puffDisposables: { dispose: () => void }[] = [];
 
   if (behavior === "puff") {
-    const flashGeo = new THREE.SphereGeometry(r * 0.9, 16, 12);
+    const flashGeo = new THREE.SphereGeometry(r * 0.9, 10, 8);
     flashMat = new THREE.MeshBasicMaterial({
       color: 0xfef08a,
       transparent: true,
@@ -1311,7 +1348,7 @@ export function createFireSmokeRig(
     flashMesh.position.y = 2.8 * s;
     group.add(flashMesh);
 
-    const ringGeo = new THREE.RingGeometry(r * 0.65, r * 1.15, 32);
+    const ringGeo = new THREE.RingGeometry(r * 0.65, r * 1.15, 18);
     shockMat = new THREE.MeshBasicMaterial({
       color: 0xfb923c,
       transparent: true,
@@ -1394,11 +1431,6 @@ export function createFireSmokeRig(
   flamePoints.renderOrder = 3;
   group.add(flamePoints);
 
-  const glowColor = behavior === "puff" ? 0xfde047 : 0xff6b1a;
-  const glowLight = new THREE.PointLight(glowColor, 3.2, 65 * s, 1.4);
-  glowLight.position.set(0, 4.5 * s, 0);
-  group.add(glowLight);
-
   const update = (
     dt: number,
     intensity: number,
@@ -1410,9 +1442,6 @@ export function createFireSmokeRig(
     flamePoints.visible = clamped > 0.02;
     baseGlow.visible = clamped > 0.03;
 
-    const pulse =
-      behavior === "acute" ? Math.sin(elapsed * 18) * 1.1 : Math.sin(elapsed * 12) * 0.5;
-    glowLight.intensity = clamped * ((behavior === "acute" ? 4.8 : 3.2) + pulse);
     baseGlowMat.opacity = clamped * (behavior === "chronic" ? 0.32 : 0.78);
 
     const flameHeightMeters =
@@ -1491,8 +1520,6 @@ export function createFireSmokeRig(
         shockRing.scale.setScalar(1 + ringPhase * 6.5);
         shockMat.opacity = (1 - ringPhase) * 0.72 * clamped;
       }
-
-      glowLight.intensity = clamped * (2.5 + burstFlash * 10.0);
 
       const puffDistFactor = Math.pow(cycle, 0.85) * 9.5;
       const puffRadius = (4.5 + cycle * 15.0) * s;
@@ -1625,8 +1652,8 @@ export function createContaminationZoneOverlay(
   for (const spec of ringSpecs) {
     const rOuter = radiusMeters * spec.factor * s;
     const rInner = Math.max(0.2 * s, rOuter - 2.2 * s);
-    const ringGeo = new THREE.RingGeometry(rInner, rOuter, 48);
-    const fillGeo = new THREE.CircleGeometry(rOuter, 48);
+    const ringGeo = new THREE.RingGeometry(rInner, rOuter, 24);
+    const fillGeo = new THREE.CircleGeometry(rOuter, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: spec.color,
       transparent: true,
@@ -1686,7 +1713,7 @@ export function createWaterJetRig(
   variant: "monitor" | "foam" | "hose" = "monitor",
 ): WaterJetRig {
   const s = unitScale;
-  const COUNT = variant === "foam" ? 44 : 64;
+  const COUNT = variant === "foam" ? 20 : 28;
   const positions = new Float32Array(COUNT * 3);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -1781,7 +1808,7 @@ export function createReactorExplosionRig(
       depthWrite: false,
     }),
   );
-  const coreMesh = new THREE.Mesh(trackGeom(new THREE.SphereGeometry(r * 0.48, 20, 16)), coreMat);
+  const coreMesh = new THREE.Mesh(trackGeom(new THREE.SphereGeometry(r * 0.48, 12, 10)), coreMat);
   coreMesh.renderOrder = 4;
   group.add(coreMesh);
 
@@ -1795,7 +1822,7 @@ export function createReactorExplosionRig(
     }),
   );
   const plasmaMesh = new THREE.Mesh(
-    trackGeom(new THREE.SphereGeometry(r * 0.92, 20, 16)),
+    trackGeom(new THREE.SphereGeometry(r * 0.92, 12, 10)),
     plasmaMat,
   );
   plasmaMesh.renderOrder = 4;
@@ -1812,7 +1839,7 @@ export function createReactorExplosionRig(
     }),
   );
   const shockRingH = new THREE.Mesh(
-    trackGeom(new THREE.RingGeometry(r * 0.65, r * 1.15, 36)),
+    trackGeom(new THREE.RingGeometry(r * 0.65, r * 1.15, 20)),
     ringMatH,
   );
   shockRingH.rotation.x = -Math.PI / 2;
@@ -1830,14 +1857,14 @@ export function createReactorExplosionRig(
     }),
   );
   const shockRingV = new THREE.Mesh(
-    trackGeom(new THREE.RingGeometry(r * 0.6, r * 1.05, 36)),
+    trackGeom(new THREE.RingGeometry(r * 0.6, r * 1.05, 20)),
     ringMatV,
   );
   shockRingV.renderOrder = 4;
   group.add(shockRingV);
 
   // Flying ruptured core sparks / debris particles
-  const SPARK_COUNT = 54;
+  const SPARK_COUNT = 18;
   const sparkPos = new Float32Array(SPARK_COUNT * 3);
   const sparkGeo = trackGeom(new THREE.BufferGeometry());
   sparkGeo.setAttribute("position", new THREE.BufferAttribute(sparkPos, 3));
@@ -1858,16 +1885,12 @@ export function createReactorExplosionRig(
   sparks.renderOrder = 5;
   group.add(sparks);
 
-  const blastLight = new THREE.PointLight(0xff7b00, 6.0, 95 * s, 1.3);
-  group.add(blastLight);
-
   const update = (intensity: number, elapsed: number) => {
     const k = Math.max(0, Math.min(1, intensity));
     group.visible = k > 0.02;
     if (!group.visible) return;
 
     const cycle = (elapsed * 0.55) % 1;
-    const pulse = 0.85 + 0.35 * Math.sin(elapsed * 14);
 
     coreMesh.scale.setScalar((0.75 + 0.45 * Math.sin(elapsed * 10)) * (0.4 + 0.6 * k));
     coreMat.opacity = 0.75 * k;
@@ -1881,8 +1904,6 @@ export function createReactorExplosionRig(
     shockRingV.scale.setScalar(0.6 + ((cycle + 0.5) % 1) * 2.6);
     shockRingV.rotation.y = elapsed * 0.9;
     ringMatV.opacity = (1 - ((cycle + 0.5) % 1)) * 0.65 * k;
-
-    blastLight.intensity = k * 7.5 * pulse;
 
     const arr = (sparkGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
     for (let i = 0; i < SPARK_COUNT; i++) {

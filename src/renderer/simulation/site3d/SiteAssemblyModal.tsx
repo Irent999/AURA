@@ -141,6 +141,14 @@ export function SiteAssemblyModal({
     [],
   );
 
+  const handleToggleSiren = useCallback(() => {
+    setSirenActive((s) => !s);
+  }, []);
+
+  const handleActivateMchs = useCallback(() => {
+    setMchsActive(true);
+  }, []);
+
   const handleSelectScenario = (nextId: SiteScenarioId) => {
     setScenarioId(nextId);
     onScenarioChange?.(nextId);
@@ -323,6 +331,7 @@ export function SiteAssemblyModal({
         resetNonce={resetNonce}
         vrToggleNonce={vrToggleNonce}
         sirenActive={sirenActive}
+        mchsActive={mchsActive}
         waterSprayManual={waterSprayManual}
         foamSprayManual={foamSprayManual}
         sectionMode={sectionMode}
@@ -332,8 +341,8 @@ export function SiteAssemblyModal({
         windSpeedMs={windSpeed}
         onControlModeChange={setControlMode}
         onHeldToolChange={setHeldTool}
-        onToggleSiren={() => setSirenActive((s) => !s)}
-        onActivateMchs={() => setMchsActive(true)}
+        onToggleSiren={handleToggleSiren}
+        onActivateMchs={handleActivateMchs}
         onVrStatusNotice={setVrNotice}
         onAnalysisReady={handleAnalysisReady}
         onHudUpdate={setHud}
@@ -770,7 +779,7 @@ export function SiteAssemblyModal({
               }`}
               title={
                 hud?.vrSecureContext === false
-                  ? "Для WebXR требуется HTTPS (npm run dev:https) или localhost"
+                  ? "Для WebXR требуется HTTPS (https://localhost:3000)"
                   : hud?.vrSupported
                     ? "Вход / выход в WebXR VR-режим"
                     : "WebXR VR (подключите шлем OpenXR / Quest Link)"

@@ -9,6 +9,7 @@ import type {
   SourceMixItem,
   SourceTerm,
   StabilityClass,
+  TerrainData,
 } from "./types";
 import { getIsotope } from "./isotopes";
 import { solveDecayChain, type DecayChainResult } from "./rk45";
@@ -139,9 +140,56 @@ export function dispersionCoefficients(
   stability: StabilityClass,
   distance: number,
   terrainType: string,
+  terrain?: TerrainData,
+  calculationType?: DispersionInput["calculationType"],
 ): { sy: number; sz: number } {
-  if (terrainType === "urban") return sigmaUrban(stability, distance);
-  return sigmaRural(stability, distance);
+  let { sy, sz } =
+    terrainType === "urban" ? sigmaUrban(stability, distance) : sigmaRural(stability, distance);
+
+  // Terrain-type turbulence multipliers relative to open rural country
+  if (terrainType === "forest") {
+    sy *= 1.22;
+    sz *= 1.28;
+  } else if (terrainType === "water") {
+    sy *= 0.82;
+    sz *= 0.78;
+  } else if (terrainType === "desert") {
+    sy *= 0.95;
+    sz *= 0.92;
+  }
+
+  if (terrain) {
+    if (Number.isFinite(terrain.surfaceRoughness) && terrain.surfaceRoughness > 0) {
+      const z0Factor = Math.max(
+        0.78,
+        Math.min(1.38, Math.pow(terrain.surfaceRoughness / 0.1, 0.12)),
+      );
+      sz *= z0Factor;
+    }
+    if (terrain.buildingWake) {
+      // Near-field Huber-Snyder building cavity virtual source (strictly monotonic in distance)
+      sy = Math.hypot(sy, 12);
+      sz = Math.hypot(sz, 6);
+    }
+    if (terrain.complexTerrain) {
+      sy *= 1.15;
+      sz *= 1.25;
+    }
+  }
+
+  // Calculation-mode lateral dispersion adjustments (puff vs continuous vs long-term sector average)
+  if (calculationType === "puff") {
+    sy *= 0.7;
+  } else if (calculationType === "shortTerm") {
+    sy *= 0.85;
+  } else if (calculationType === "longTerm") {
+    sy *= 1.45;
+  }
+
+  return {
+    sy: Math.max(sy, 0.1),
+    sz: Math.max(sz, 0.1),
+  };
 }
 
 function calculateEffectiveReleaseHeight(input: DispersionInput): number {
@@ -195,7 +243,8 @@ export function computeDepositionVelocity(
 
 /**
  * Clarke / Chamberlain-Overcamp Gaussian source depletion factor f_dep(x) in (0, 1]
- * accounting for cumulative dry deposition removal of aerosol/particulate activity upwind of x.
+ * using piecewise near-field linear + log-spaced quadrature so depletion is strictly
+ * monotonically non-increasing across [1 m .. 50 km].
  */
 export function computeDryDepositionDepletionFactor(
   distance: number,
@@ -204,6 +253,8 @@ export function computeDryDepositionDepletionFactor(
   stability: StabilityClass,
   terrainType: string,
   vd: number,
+  terrain?: TerrainData,
+  calculationType?: DispersionInput["calculationType"],
 ): number {
   if (vd <= 0 || distance <= 0) return 1.0;
 
@@ -211,16 +262,29 @@ export function computeDryDepositionDepletionFactor(
   const H = Math.max(effHeight, 0);
   const coeff = Math.sqrt(2 / Math.PI) * (vd / u);
 
-  const steps = 24;
-  const dx = distance / steps;
   let integral = 0;
-
-  for (let i = 0; i < steps; i++) {
-    const xMid = (i + 0.5) * dx;
-    const { sz } = dispersionCoefficients(stability, xMid, terrainType);
-    integral += Math.exp(-0.5 * Math.pow(H / sz, 2)) / sz;
+  const xBreak = Math.min(distance, 2.0);
+  const nearSteps = 4;
+  const nearDx = xBreak / nearSteps;
+  for (let i = 0; i < nearSteps; i++) {
+    const xMid = (i + 0.5) * nearDx;
+    const { sz } = dispersionCoefficients(stability, xMid, terrainType, terrain, calculationType);
+    integral += (Math.exp(-0.5 * Math.pow(H / sz, 2)) / sz) * nearDx;
   }
-  integral *= dx;
+
+  if (distance > xBreak) {
+    const logSteps = 24;
+    const ratio = Math.pow(distance / xBreak, 1 / logSteps);
+    let xPrev = xBreak;
+    for (let i = 0; i < logSteps; i++) {
+      const xNext = i === logSteps - 1 ? distance : xPrev * ratio;
+      const dx = xNext - xPrev;
+      const xMid = 0.5 * (xPrev + xNext);
+      const { sz } = dispersionCoefficients(stability, xMid, terrainType, terrain, calculationType);
+      integral += (Math.exp(-0.5 * Math.pow(H / sz, 2)) / sz) * dx;
+      xPrev = xNext;
+    }
+  }
 
   return Math.max(0.005, Math.min(1.0, Math.exp(-coeff * integral)));
 }
@@ -276,9 +340,15 @@ function computeIsotopeIntegratedConcentration(
   if (L > 0 && sz > 0.8 * L) {
     psi = Q / (Math.sqrt(2 * Math.PI) * u * sy * L);
   } else {
-    const vertical =
-      Math.exp(-Math.pow(z - effHeight, 2) / (2 * sz * sz)) +
-      Math.exp(-Math.pow(z + effHeight, 2) / (2 * sz * sz));
+    // Ground reflection + boundary layer lid image reflections (n = -3..3) for continuity at 0.8*L
+    let vertical = 0;
+    const maxN = L > 0 ? 3 : 0;
+    for (let n = -maxN; n <= maxN; n++) {
+      const zShift = 2 * n * L;
+      vertical +=
+        Math.exp(-Math.pow(z - effHeight + zShift, 2) / (2 * sz * sz)) +
+        Math.exp(-Math.pow(z + effHeight + zShift, 2) / (2 * sz * sz));
+    }
     psi = (Q / (2 * Math.PI * u * sy * sz)) * vertical;
   }
 
@@ -296,6 +366,8 @@ function computeIsotopeIntegratedConcentration(
       meteorology.stabilityClass,
       terrain.terrainType,
       vd,
+      terrain,
+      input.calculationType,
     );
   }
 
@@ -373,6 +445,8 @@ function computeIsotopeDoses(
       meteorology.stabilityClass,
       distance,
       input.terrain.terrainType,
+      input.terrain,
+      input.calculationType,
     );
     const mixItem = getNormalizedSourceMix(sourceTerm).find((m) => m.isotope === isotopeSymbol);
     const activityBq = mixItem?.activityBq ?? 0;
@@ -386,6 +460,8 @@ function computeIsotopeDoses(
             meteorology.stabilityClass,
             input.terrain.terrainType,
             vd,
+            input.terrain,
+            input.calculationType,
           )
         : 1.0;
     const qEff =
@@ -394,8 +470,18 @@ function computeIsotopeDoses(
   }
   const plumeDeposition = dryDeposition + wetDeposition;
 
-  // Ground shine dose [Sv] integrated over acute exposure duration (default 4h = 14400 s)
-  const groundExpSec = input.averagingTime > 0 ? input.averagingTime : 14400;
+  // Ground shine dose [Sv] integrated over calculationType exposure horizon (decay-corrected)
+  let groundExpSec: number;
+  if (input.calculationType === "longTerm") {
+    groundExpSec = 30 * 86400; // 30-day cumulative decayed ground shine
+  } else if (input.calculationType === "shortTerm") {
+    groundExpSec = Math.max(input.averagingTime || 0, 86400); // 24h emergency phase
+  } else if (input.calculationType === "puff") {
+    groundExpSec = input.averagingTime > 0 ? Math.min(input.averagingTime, 3600) : 3600;
+  } else {
+    // Continuous plume: standard 4h (14400 s) acute phase matching HotSpot & 3D Plume engine
+    groundExpSec = Math.max(input.averagingTime || 0, 14400);
+  }
   const effGroundTimeSec =
     isotope.decayConstant > 0
       ? (1 - Math.exp(-isotope.decayConstant * groundExpSec)) / isotope.decayConstant
@@ -404,7 +490,9 @@ function computeIsotopeDoses(
 
   // Skin equivalent dose [Sv] & secondary ingestion indicator [Sv]
   const skinDoseSv = cloudDoseSv * 1.5 + groundShineDoseSv * 1.2;
-  const ingestionEquivalentSv = plumeDeposition * 1e-4 * isotope.ingestionCoefficient;
+  const ingestionHorizonFactor = input.calculationType === "longTerm" ? 2.5e-4 : 1e-4;
+  const ingestionEquivalentSv =
+    plumeDeposition * ingestionHorizonFactor * isotope.ingestionCoefficient;
 
   // Total Effective Dose Equivalent (TEDE) [Sv]
   const totalDoseSv = cloudDoseSv + inhalationDoseSv + groundShineDoseSv;
@@ -444,7 +532,13 @@ export function computeMixtureAtDistance(
 
   const { sy, sz } = isCalm
     ? { sy: Math.max(distance, 1), sz: Math.max(distance, 1) }
-    : dispersionCoefficients(meteorology.stabilityClass, distance, terrain.terrainType);
+    : dispersionCoefficients(
+        meteorology.stabilityClass,
+        distance,
+        terrain.terrainType,
+        terrain,
+        input.calculationType,
+      );
 
   const mix = getNormalizedSourceMix(sourceTerm);
 
@@ -798,6 +892,15 @@ export function calculateDispersion(input: DispersionInput): DispersionResult {
     const wind = Math.max(input.meteorology.windSpeed, 0.5);
     const arrivalSeconds = distance / wind;
 
+    const exposureDuration =
+      input.calculationType === "longTerm"
+        ? 30 * 86400
+        : input.calculationType === "shortTerm"
+          ? Math.max(input.averagingTime || 0, 86400)
+          : input.calculationType === "puff"
+            ? Math.min(600, Math.max(60, input.sourceTerm.releaseDuration * 3600))
+            : Math.min(input.averagingTime || 3600, input.sourceTerm.releaseDuration * 3600);
+
     results.push({
       distance,
       centerlineConcentration: concentration,
@@ -806,10 +909,7 @@ export function calculateDispersion(input: DispersionInput): DispersionResult {
       plumeWidth: sy * 4,
       arrivalTime: arrivalSeconds,
       arrivalTimeFormatted: formatArrivalTime(arrivalSeconds),
-      exposureDuration: Math.min(
-        input.averagingTime || 3600,
-        input.sourceTerm.releaseDuration * 3600,
-      ),
+      exposureDuration,
       ...doses,
       nuclideBreakdown,
     });

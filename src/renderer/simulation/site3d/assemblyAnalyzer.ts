@@ -138,29 +138,42 @@ const BUILDING_PREFIXES = [
   "CAD 1102",
 ];
 
+const FIRE_TRUCK_PART_RE = /^CAD[\s_]+201[\s_·.]+03(7[3-9]|8\d|9[01])(?:[\s_·.]|$)/;
+
+function normalizeCadName(name: string): string {
+  return (name || "").replace(/_/g, " ");
+}
+
+export function isFireTruckPartName(name: string): boolean {
+  return FIRE_TRUCK_PART_RE.test(name || "");
+}
+
 function isOuterBackdropName(name: string): boolean {
   if (!name) return false;
-  return BACKDROP_EXACT_OR_SUBSTRINGS.some((pattern) => name.includes(pattern));
+  const norm = normalizeCadName(name);
+  return BACKDROP_EXACT_OR_SUBSTRINGS.some((pattern) => norm.includes(normalizeCadName(pattern)));
 }
 
 function isCadStructureName(name: string): boolean {
-  return name.startsWith("CAD ");
+  return normalizeCadName(name).startsWith("CAD ");
 }
 
 function isGroundPadName(name: string): boolean {
+  const norm = normalizeCadName(name);
   return (
-    name === "CAD 002" ||
-    name === "CAD 003" ||
-    name === "CAD 2282" ||
-    name.startsWith("CAD 002 ") ||
-    name.startsWith("CAD 003 ") ||
-    name.includes("Подъездная дорога") ||
-    name.includes("Графитовый подмакетник")
+    norm === "CAD 002" ||
+    norm === "CAD 003" ||
+    norm === "CAD 2282" ||
+    norm.startsWith("CAD 002 ") ||
+    norm.startsWith("CAD 003 ") ||
+    norm.includes("Подъездная дорога") ||
+    norm.includes("Графитовый подмакетник")
   );
 }
 
 function matchesPrefix(name: string, prefix: string): boolean {
-  return name === prefix || name.startsWith(`${prefix} `) || name.startsWith(`${prefix}.`);
+  const norm = normalizeCadName(name);
+  return norm === prefix || norm.startsWith(`${prefix} `) || norm.startsWith(`${prefix}.`);
 }
 
 function toBoundingBoxInfo(box: THREE.Box3): SiteBoundingBoxInfo {
@@ -257,8 +270,8 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
   genplanScene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     const name = obj.name || "";
-    if (isOuterBackdropName(name)) {
-      excludedBackdropCount++;
+    if (isOuterBackdropName(name) || isFireTruckPartName(name)) {
+      if (isOuterBackdropName(name)) excludedBackdropCount++;
       return;
     }
 
@@ -271,7 +284,8 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
       return;
     }
 
-    if (name.startsWith("CAD 002") || name.startsWith("CAD 003")) {
+    const norm = normalizeCadName(name);
+    if (norm.startsWith("CAD 002") || norm.startsWith("CAD 003")) {
       groundBaseY = Math.max(groundBaseY, tempBox.max.y);
     }
 
@@ -424,18 +438,22 @@ export function buildFullGenplanInstance(
 
   root.updateMatrixWorld(true);
   root.traverse((obj) => {
-    if (obj.name.includes("VR_Start")) {
+    const norm = normalizeCadName(obj.name || "");
+    if (obj.name.includes("VR_Start") || norm.includes("VR Start")) {
       obj.visible = false;
       return;
     }
-    if (obj.name.includes("Матовый фон фотостудии") || obj.name.includes("Студийный фон")) {
+    if (norm.includes("Матовый фон фотостудии") || norm.includes("Студийный фон")) {
+      obj.visible = false;
+      return;
+    }
+    if (isFireTruckPartName(obj.name || "")) {
       obj.visible = false;
       return;
     }
     if (!(obj instanceof THREE.Mesh)) return;
 
     const name = obj.name || "";
-    obj.castShadow = isCadStructureName(name);
     obj.receiveShadow = true;
 
     if (Array.isArray(obj.material)) {
@@ -462,11 +480,12 @@ export function buildFullGenplanInstance(
 
     box.setFromObject(obj);
     box.getSize(size);
+    obj.castShadow = isCadStructureName(name) && (size.x > 0.2 || size.z > 0.2 || size.y > 0.16);
 
     const isWalkableFloorOrPad =
       isGroundPadName(name) ||
-      name.includes("Рельеф") ||
-      name.includes("сельхоз") ||
+      norm.includes("Рельеф") ||
+      norm.includes("сельхоз") ||
       size.y < 0.08 * (analysis.unitScale / 0.01);
 
     if (isWalkableFloorOrPad) {
@@ -495,6 +514,70 @@ export function buildFullGenplanInstance(
 }
 
 /**
+ * Extracts the real parked fire truck meshes (CAD 201 · 0373..0391) from the GLTF Genplan scene,
+ * aligns its forward cab heading (-X) strictly to +Z, places bottom-center pivot at (0, 0, 0),
+ * and normalizes length to 8.0 m * unitScale while preserving exact factory proportions.
+ */
+export function extractFireTruckTemplate(gltf: GLTF, unitScale: number): THREE.Group | null {
+  const sourceScene = gltf.scenes[1] ?? gltf.scene;
+  sourceScene.updateMatrixWorld(true);
+
+  const rawGroup = new THREE.Group();
+  rawGroup.name = "AURA_GLB_FireTruck_Raw";
+  let meshCount = 0;
+
+  sourceScene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (!isFireTruckPartName(obj.name || "")) return;
+
+    const meshClone = obj.clone(false);
+    obj.matrixWorld.decompose(meshClone.position, meshClone.quaternion, meshClone.scale);
+    meshClone.castShadow = false;
+    meshClone.receiveShadow = true;
+    if (Array.isArray(obj.material)) {
+      meshClone.material = obj.material.map((m) => {
+        const cm = m.clone();
+        cm.side = THREE.DoubleSide;
+        return cm;
+      });
+    } else if (obj.material) {
+      const cm = obj.material.clone();
+      cm.side = THREE.DoubleSide;
+      meshClone.material = cm;
+    }
+    rawGroup.add(meshClone);
+    meshCount++;
+  });
+
+  if (meshCount === 0) return null;
+
+  // Rotate +90° around Y so cab front (-X) aligns to +Z forward and rear (+X) aligns to -Z
+  const rotGroup = new THREE.Group();
+  rotGroup.rotation.y = Math.PI / 2;
+  rotGroup.add(rawGroup);
+  rotGroup.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(rotGroup);
+  if (box.isEmpty()) return null;
+
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+
+  rotGroup.position.set(-center.x, -box.min.y, -center.z);
+
+  const targetLengthUnits = 8.0 * unitScale;
+  const uniformScale = targetLengthUnits / Math.max(size.z, 1e-4);
+
+  const normalizedRoot = new THREE.Group();
+  normalizedRoot.name = "AURA_GLB_FireTruck_Normalized";
+  normalizedRoot.scale.setScalar(uniformScale);
+  normalizedRoot.add(rotGroup);
+  normalizedRoot.updateMatrixWorld(true);
+
+  return normalizedRoot;
+}
+
+/**
  * Prepares Scene 0 ("ВВЭР-1000 · разрез машзала") with the giant 200x200 studio backdrop hidden.
  */
 export function buildTurbineCutawayInstance(gltf: GLTF): THREE.Group | null {
@@ -504,7 +587,8 @@ export function buildTurbineCutawayInstance(gltf: GLTF): THREE.Group | null {
   const root = sourceScene.clone(true) as THREE.Group;
   root.name = "AURA_NPP_Turbine_Cutaway";
   root.traverse((obj) => {
-    if (obj.name.includes("Студийный фон") || obj.name.includes("Матовый фон")) {
+    const norm = normalizeCadName(obj.name || "");
+    if (norm.includes("Студийный фон") || norm.includes("Матовый фон")) {
       obj.visible = false;
     }
     if (obj instanceof THREE.Mesh) {

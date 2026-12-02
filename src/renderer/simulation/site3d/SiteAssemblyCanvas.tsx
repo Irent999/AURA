@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -6,6 +6,7 @@ import {
   analyzeAssemblySite,
   buildFullGenplanInstance,
   buildTurbineCutawayInstance,
+  extractFireTruckTemplate,
   loadAssemblyGltf,
 } from "./assemblyAnalyzer";
 import {
@@ -59,6 +60,7 @@ interface SiteAssemblyCanvasProps {
   resetNonce: number;
   vrToggleNonce: number;
   sirenActive: boolean;
+  mchsActive?: boolean;
   waterSprayManual: boolean;
   foamSprayManual: boolean;
   sectionMode: SectionCutOrientation;
@@ -93,13 +95,15 @@ interface ActiveNpcEntity {
   waypoints: THREE.Vector3[];
   wpIndex: number;
   evacuated: boolean;
+  lastRayX: number;
+  lastRayZ: number;
   rig: HumanFigureRig;
 }
 
 const TOOL_CYCLE: HeldToolId[] = ["dosimeter", "extinguisher", "hose"];
 const MAX_HOSE_LENGTH_METERS = 95;
 
-export function SiteAssemblyCanvas({
+export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   scenarioId,
   controlMode,
   heldTool,
@@ -108,6 +112,7 @@ export function SiteAssemblyCanvas({
   resetNonce,
   vrToggleNonce,
   sirenActive,
+  mchsActive = false,
   waterSprayManual,
   foamSprayManual,
   sectionMode,
@@ -132,6 +137,8 @@ export function SiteAssemblyCanvas({
   heldToolRef.current = heldTool;
   const sirenActiveRef = useRef(sirenActive);
   sirenActiveRef.current = sirenActive;
+  const mchsActiveRef = useRef(Boolean(mchsActive));
+  mchsActiveRef.current = Boolean(mchsActive);
   const waterSprayManualRef = useRef(waterSprayManual);
   waterSprayManualRef.current = waterSprayManual;
   const foamSprayManualRef = useRef(foamSprayManual);
@@ -223,7 +230,7 @@ export function SiteAssemblyCanvas({
       : "";
     const isSoftwareGl = /swiftshader|llvmpipe|softpipe/i.test(rendererStr);
 
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -275,7 +282,7 @@ export function SiteAssemblyCanvas({
     const sun = new THREE.DirectionalLight(0xfffbeb, 2.1);
     sun.position.set(8, 14, 7);
     sun.castShadow = !isSoftwareGl;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(512, 512);
     sun.shadow.camera.near = 0.5;
     sun.shadow.camera.far = 35;
     sun.shadow.camera.left = -6;
@@ -371,6 +378,7 @@ export function SiteAssemblyCanvas({
     let currentScenario: SiteScenarioDefinition | null = null;
     let genplanRoot: THREE.Group | null = null;
     let cutawayRoot: THREE.Group | null = null;
+    let fireTruckTemplate: THREE.Group | null = null;
     let raycastTargets: RaycastTargets = {
       groundTargets: [],
       wallTargets: [],
@@ -831,11 +839,13 @@ export function SiteAssemblyCanvas({
           waypoints,
           wpIndex: 0,
           evacuated: false,
+          lastRayX: npcSpec.spawn.x,
+          lastRayZ: npcSpec.spawn.z,
           rig,
         });
       }
 
-      // 4. Fire Truck (KAMAZ AC-40)
+      // 4. Fire Truck (Real GLB AC-40 extracted from assembly.glb with procedural rig fallback)
       const truckY = sampleSurfaceY(
         def.fireTruckSpawn.x,
         def.fireTruckSpawn.z,
@@ -846,7 +856,7 @@ export function SiteAssemblyCanvas({
       truckYaw = def.fireTruckYaw;
       truckSpeedUnits = 0;
 
-      truckRig = createFireTruckRig(s);
+      truckRig = createFireTruckRig(s, fireTruckTemplate);
       truckRig.group.position.copy(truckPos);
       truckRig.group.rotation.y = truckYaw;
       scenarioGroup.add(truckRig.group);
@@ -922,9 +932,7 @@ export function SiteAssemblyCanvas({
       }
 
       if (!window.isSecureContext) {
-        onVrStatusNoticeRef.current(
-          "Для WebXR требуется HTTPS (запустите npm run dev:https) или localhost",
-        );
+        onVrStatusNoticeRef.current("Для WebXR требуется HTTPS (https://localhost:3000)");
         return;
       }
 
@@ -1004,6 +1012,8 @@ export function SiteAssemblyCanvas({
         raycastTargets = builtGenplan.raycastTargets;
         clippableMaterials = builtGenplan.clippableMaterials;
         scene.add(genplanRoot);
+
+        fireTruckTemplate = extractFireTruckTemplate(gltf, analysis.unitScale);
 
         cutawayRoot = buildTurbineCutawayInstance(gltf);
         if (cutawayRoot) {
@@ -1252,25 +1262,27 @@ export function SiteAssemblyCanvas({
           }
 
           // Vertical physics (Jump + gravity + walkable floor/deck surface raycast landing)
-          const groundYUnderFeet = sampleSurfaceY(
-            playerPos.x,
-            playerPos.z,
-            raycastTargets.walkableSurfaceTargets,
-            g,
-            playerPos.y + 0.9 * s,
-          );
-          if (!playerGrounded || playerPos.y > groundYUnderFeet + 0.01 * s || playerVelY > 0) {
-            playerVelY -= 14.5 * s * dt;
-            playerPos.y += playerVelY * dt;
-            if (playerPos.y <= groundYUnderFeet) {
+          if (isPlayerMoving || !playerGrounded) {
+            const groundYUnderFeet = sampleSurfaceY(
+              playerPos.x,
+              playerPos.z,
+              raycastTargets.walkableSurfaceTargets,
+              g,
+              playerPos.y + 0.9 * s,
+            );
+            if (!playerGrounded || playerPos.y > groundYUnderFeet + 0.01 * s || playerVelY > 0) {
+              playerVelY -= 14.5 * s * dt;
+              playerPos.y += playerVelY * dt;
+              if (playerPos.y <= groundYUnderFeet) {
+                playerPos.y = groundYUnderFeet;
+                playerVelY = 0;
+                playerGrounded = true;
+              }
+            } else {
               playerPos.y = groundYUnderFeet;
               playerVelY = 0;
               playerGrounded = true;
             }
-          } else {
-            playerPos.y = groundYUnderFeet;
-            playerVelY = 0;
-            playerGrounded = true;
           }
 
           if (playerRig) {
@@ -1381,13 +1393,9 @@ export function SiteAssemblyCanvas({
             const phase = Math.floor(elapsed * 7) % 2 === 0;
             truckRig.beaconBlueMat.emissiveIntensity = phase ? 3.5 : 0.25;
             truckRig.beaconRedMat.emissiveIntensity = phase ? 0.25 : 3.5;
-            truckRig.beaconBlueLight.intensity = phase ? 4.5 : 0;
-            truckRig.beaconRedLight.intensity = phase ? 0 : 4.5;
           } else {
             truckRig.beaconBlueMat.emissiveIntensity = 0.3;
             truckRig.beaconRedMat.emissiveIntensity = 0.3;
-            truckRig.beaconBlueLight.intensity = 0;
-            truckRig.beaconRedLight.intensity = 0;
           }
 
           // Roof water monitor reaches up to 85m (including elevated building/roof fires)
@@ -1550,7 +1558,6 @@ export function SiteAssemblyCanvas({
         if (fireHoseRig && truckRig) {
           const showHoseTether = (hoseConnected || hoseStreamActive) && mode !== "fire_truck";
           if (showHoseTether) {
-            truckRig.group.updateMatrixWorld(true);
             truckRig.rearHoseSocket.getWorldPosition(_hoseStartWorld);
             if (isVrPresenting && vrHandTools) {
               vrHandTools.hoseTail.getWorldPosition(_hoseEndWorld);
@@ -1579,11 +1586,25 @@ export function SiteAssemblyCanvas({
           standbyReactorExplosion.update(isSplitView ? 1.0 : 0, elapsed);
         }
 
-        // --- E. Update Evacuating NPCs ---
+        // --- E. Update Evacuating NPCs (6 workers across key site buildings with separation steering) ---
         walkAnimPhase += dt * (isPlayerMoving ? 9.0 : 5.5);
+        const minSep = 1.25 * s;
         for (let i = 0; i < activeNpcs.length; i++) {
           const npc = activeNpcs[i]!;
           if (npc.evacuated || npc.waypoints.length === 0) continue;
+
+          if (!mchsActiveRef.current) {
+            const firstWp = npc.waypoints[0]!;
+            npc.rig.group.rotation.y = Math.atan2(
+              firstWp.x - npc.rig.group.position.x,
+              firstWp.z - npc.rig.group.position.z,
+            );
+            npc.rig.leftLegPivot.rotation.x = 0;
+            npc.rig.rightLegPivot.rotation.x = 0;
+            npc.rig.leftArmPivot.rotation.x = 0;
+            npc.rig.rightArmPivot.rotation.x = 0;
+            continue;
+          }
 
           const wp = npc.waypoints[npc.wpIndex]!;
           const dx = wp.x - npc.rig.group.position.x;
@@ -1591,7 +1612,7 @@ export function SiteAssemblyCanvas({
           const dist = Math.hypot(dx, dz);
           const step = npc.speedUnits * dt;
 
-          if (dist <= step + 0.8 * s) {
+          if (dist <= step + 0.9 * s) {
             if (npc.wpIndex < npc.waypoints.length - 1) {
               npc.wpIndex++;
             } else {
@@ -1600,13 +1621,43 @@ export function SiteAssemblyCanvas({
               continue;
             }
           } else {
-            const nx = npc.rig.group.position.x + (dx / dist) * step;
-            const nz = npc.rig.group.position.z + (dz / dist) * step;
-            const ny = sampleSurfaceY(nx, nz, raycastTargets.groundTargets, g);
-            npc.rig.group.position.set(nx, ny, nz);
-            npc.rig.group.rotation.y = Math.atan2(dx, dz);
+            let dirX = dx / dist;
+            let dirZ = dz / dist;
 
-            const swing = Math.sin(elapsed * 7.5 + i * 1.3) * 0.55;
+            // Pairwise horizontal separation steering so crowds disperse cleanly without overlapping
+            let sepX = 0;
+            let sepZ = 0;
+            for (let j = 0; j < activeNpcs.length; j++) {
+              if (i === j) continue;
+              const other = activeNpcs[j]!;
+              if (other.evacuated) continue;
+              const ox = npc.rig.group.position.x - other.rig.group.position.x;
+              const oz = npc.rig.group.position.z - other.rig.group.position.z;
+              const d = Math.hypot(ox, oz);
+              if (d > 1e-5 && d < minSep) {
+                const push = (minSep - d) / minSep;
+                sepX += (ox / d) * push;
+                sepZ += (oz / d) * push;
+              }
+            }
+            dirX += sepX * 0.65;
+            dirZ += sepZ * 0.65;
+            const dirLen = Math.hypot(dirX, dirZ) || 1;
+            dirX /= dirLen;
+            dirZ /= dirLen;
+
+            const nx = npc.rig.group.position.x + dirX * step;
+            const nz = npc.rig.group.position.z + dirZ * step;
+            let ny = npc.rig.group.position.y;
+            if (Math.hypot(nx - npc.lastRayX, nz - npc.lastRayZ) > 0.04) {
+              ny = sampleSurfaceY(nx, nz, raycastTargets.groundTargets, g);
+              npc.lastRayX = nx;
+              npc.lastRayZ = nz;
+            }
+            npc.rig.group.position.set(nx, ny, nz);
+            npc.rig.group.rotation.y = Math.atan2(dirX, dirZ);
+
+            const swing = Math.sin(elapsed * 7.5 + i * 1.1) * 0.55;
             npc.rig.leftLegPivot.rotation.x = swing;
             npc.rig.rightLegPivot.rotation.x = -swing;
             npc.rig.leftArmPivot.rotation.x = -swing * 0.7;
@@ -1614,8 +1665,9 @@ export function SiteAssemblyCanvas({
           }
         }
 
-        // --- F. Visual Dosimeter HUD (throttled ~10 Hz, ZERO audio) ---
-        if (hudEmitAccum >= 0.1 && currentScenario) {
+        // --- F. Visual Dosimeter HUD (throttled ~4 Hz to avoid React re-renders inside render loop) ---
+        if (hudEmitAccum >= 0.25 && currentScenario) {
+          const hudDt = hudEmitAccum;
           hudEmitAccum = 0;
           const probe = mode === "fire_truck" ? truckPos : playerPos;
           const intensityMap: Record<string, number> = {};
@@ -1644,7 +1696,7 @@ export function SiteAssemblyCanvas({
             s,
             elapsed,
           );
-          accumulatedMicroSv += (dosimeter.doseRateMicroSvH / 3600) * 0.1;
+          accumulatedMicroSv += (dosimeter.doseRateMicroSvH / 3600) * hudDt;
           dosimeter.accumulatedMicroSv = accumulatedMicroSv;
           latestDoseMicroSvH = dosimeter.doseRateMicroSvH;
           latestZoneClass = dosimeter.zoneClassification;
@@ -1832,4 +1884,4 @@ export function SiteAssemblyCanvas({
   }, []);
 
   return <div ref={mountRef} className="w-full h-full relative outline-none" />;
-}
+});

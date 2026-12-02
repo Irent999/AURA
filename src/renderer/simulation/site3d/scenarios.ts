@@ -44,6 +44,109 @@ function buildStandardExits(analysis: SiteMetricsAnalysis): EmergencyExitSpec[] 
   ];
 }
 
+function buildMassEvacuationNpcs(
+  analysis: SiteMetricsAnalysis,
+  speedMult: number,
+  idPrefix: string,
+): SiteScenarioDefinition["npcs"] {
+  const a = analysis.anchors;
+  const g = analysis.groundBaseY;
+  const kppMain = { ...a.kppExitMain };
+  const kppWest = { ...a.kppExitWest };
+  const sp = (base: number) => Number((base * speedMult).toFixed(2));
+
+  const specs: Array<{
+    role: string;
+    spawn: Vec3Tuple;
+    targetExitId: "exit_kpp_main" | "exit_kpp_west";
+    baseSpeed: number;
+    waypoints: Vec3Tuple[];
+  }> = [
+    // Блок 1: Реакторное отделение (CAD 017)
+    {
+      role: "ВИУР Блока 1",
+      spawn: { x: 0.48, y: g, z: -1.42 },
+      targetExitId: "exit_kpp_main",
+      baseSpeed: 4.5,
+      waypoints: [
+        { x: 0.96, y: g, z: -1.35 },
+        { x: 0.98, y: g, z: 0.55 },
+        { x: 1.05, y: g, z: 2.35 },
+        kppMain,
+      ],
+    },
+    // Машзал 1 (CAD 080)
+    {
+      role: "Машинист ТГ-1",
+      spawn: { x: -0.44, y: g, z: -0.65 },
+      targetExitId: "exit_kpp_west",
+      baseSpeed: 4.6,
+      waypoints: [{ x: -0.48, y: g, z: 0.45 }, kppWest],
+    },
+    // Блок 2: Реакторное отделение (CAD 124)
+    {
+      role: "ВИУР Блока 2",
+      spawn: { x: 1.44, y: g, z: -1.42 },
+      targetExitId: "exit_kpp_main",
+      baseSpeed: 4.6,
+      waypoints: [
+        { x: 1.22, y: g, z: -1.3 },
+        { x: 1.16, y: g, z: 0.65 },
+        { x: 1.1, y: g, z: 2.4 },
+        kppMain,
+      ],
+    },
+    // Машзал 2 (CAD 125)
+    {
+      role: "Оператор Машзала 2",
+      spawn: { x: 1.44, y: g, z: -0.62 },
+      targetExitId: "exit_kpp_main",
+      baseSpeed: 4.5,
+      waypoints: [
+        { x: 1.22, y: g, z: -0.3 },
+        { x: 1.18, y: g, z: 1.15 },
+        { x: 1.12, y: g, z: 2.55 },
+        kppMain,
+      ],
+    },
+    // Административный корпус (CAD 185)
+    {
+      role: "Специалист ГОиЧС",
+      spawn: { x: 3.85, y: g, z: -0.08 },
+      targetExitId: "exit_kpp_main",
+      baseSpeed: 4.5,
+      waypoints: [
+        { x: 2.98, y: g, z: 0.58 },
+        { x: 2.94, y: g, z: 2.44 },
+        { x: 1.24, y: g, z: 2.52 },
+        kppMain,
+      ],
+    },
+    // Пожарное депо (CAD 201)
+    {
+      role: "Дежурный ПЧ-1",
+      spawn: { x: 4.54, y: g, z: 1.18 },
+      targetExitId: "exit_kpp_main",
+      baseSpeed: 4.8,
+      waypoints: [
+        { x: 3.02, y: g, z: 1.25 },
+        { x: 2.96, y: g, z: 2.44 },
+        { x: 1.26, y: g, z: 2.52 },
+        kppMain,
+      ],
+    },
+  ];
+
+  return specs.map((item, idx) => ({
+    id: `${idPrefix}-${idx + 1}`,
+    role: item.role,
+    spawn: item.spawn,
+    targetExitId: item.targetExitId,
+    speedMetersPerSec: sp(item.baseSpeed),
+    waypoints: item.waypoints,
+  }));
+}
+
 export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScenarioDefinition[] {
   const a = analysis.anchors;
   const g = analysis.groundBaseY;
@@ -109,56 +212,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         },
       ],
       exits,
-      npcs: [
-        {
-          id: "npc-p1",
-          role: "Оператор ТГ-1",
-          spawn: { x: 0.52, y: g, z: -0.15 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 4.5,
-          waypoints: [{ x: 0.92, y: g, z: 0.55 }, { x: 1.04, y: g, z: 2.2 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-p2",
-          role: "Машинист-обходчик",
-          spawn: { x: 0.58, y: g, z: 0.28 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 4.2,
-          waypoints: [{ x: 0.95, y: g, z: 1.25 }, { x: 1.05, y: g, z: 2.65 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-p3",
-          role: "Инженер ЭЦ",
-          spawn: { x: -0.42, y: g, z: 0.12 },
-          targetExitId: "exit_kpp_west",
-          speedMetersPerSec: 4.4,
-          waypoints: [{ x: -0.46, y: g, z: 0.7 }, { ...a.kppExitWest }],
-        },
-        {
-          id: "npc-p4",
-          role: "Дозиметрист",
-          spawn: { x: 1.04, y: g, z: 0.18 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 4.1,
-          waypoints: [{ x: 1.08, y: g, z: 1.65 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-p5",
-          role: "Техник ОВ",
-          spawn: { x: 1.28, y: g, z: 0.92 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 4.8,
-          waypoints: [{ x: 1.15, y: g, z: 2.4 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-p6",
-          role: "Сменный мастер",
-          spawn: { x: -0.42, y: g, z: 0.65 },
-          targetExitId: "exit_kpp_west",
-          speedMetersPerSec: 4.3,
-          waypoints: [{ ...a.kppExitWest }],
-        },
-      ],
+      npcs: buildMassEvacuationNpcs(analysis, 1.0, "npc-plume"),
       radSources: [
         {
           id: "rad-plume-th1",
@@ -228,64 +282,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         },
       ],
       exits,
-      npcs: [
-        {
-          id: "npc-pf1",
-          role: "ВИУР Блока 1",
-          spawn: { x: 0.68, y: g, z: -1.05 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.4,
-          waypoints: [{ x: 0.98, y: g, z: 0.45 }, { x: 1.08, y: g, z: 2.35 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-pf2",
-          role: "Оператор Машзала 2",
-          spawn: { x: 1.45, y: g, z: -0.35 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.0,
-          waypoints: [{ x: 1.18, y: g, z: 0.95 }, { x: 1.12, y: g, z: 2.45 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-pf3",
-          role: "Дозиметрист ОРБ",
-          spawn: { x: 1.05, y: g, z: -0.18 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 4.8,
-          waypoints: [{ x: 1.08, y: g, z: 1.8 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-pf4",
-          role: "Слесарь РТО",
-          spawn: { x: 1.38, y: g, z: 0.55 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.1,
-          waypoints: [{ x: 1.25, y: g, z: 2.15 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-pf5",
-          role: "Инженер КИПиА",
-          spawn: { x: -0.4, y: g, z: 0.35 },
-          targetExitId: "exit_kpp_west",
-          speedMetersPerSec: 5.0,
-          waypoints: [{ x: -0.45, y: g, z: 0.9 }, { ...a.kppExitWest }],
-        },
-        {
-          id: "npc-pf6",
-          role: "Дежурный смены",
-          spawn: { x: 1.12, y: g, z: 0.95 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.2,
-          waypoints: [{ ...a.kppExitMain }],
-        },
-        {
-          id: "npc-pf7",
-          role: "Обходчик Блока 2",
-          spawn: { x: 1.35, y: g, z: 0.15 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.3,
-          waypoints: [{ x: 1.15, y: g, z: 2.2 }, { ...a.kppExitMain }],
-        },
-      ],
+      npcs: buildMassEvacuationNpcs(analysis, 1.14, "npc-puff"),
       radSources: [
         {
           id: "rad-puff-cloud",
@@ -369,56 +366,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         },
       ],
       exits,
-      npcs: [
-        {
-          id: "npc-ac1",
-          role: "Электромонтер КРУ",
-          spawn: { x: 0.96, y: g, z: 0.45 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.8,
-          waypoints: [{ x: 1.08, y: g, z: 2.15 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-ac2",
-          role: "Мастер РЗА",
-          spawn: { x: 1.44, y: g, z: 0.55 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.5,
-          waypoints: [{ x: 1.28, y: g, z: 1.95 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-ac3",
-          role: "Инженер Блока 2",
-          spawn: { x: 1.42, y: g, z: -0.65 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.4,
-          waypoints: [{ x: 1.25, y: g, z: 1.3 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-ac4",
-          role: "Связист",
-          spawn: { x: -0.42, y: g, z: 0.4 },
-          targetExitId: "exit_kpp_west",
-          speedMetersPerSec: 5.3,
-          waypoints: [{ ...a.kppExitWest }],
-        },
-        {
-          id: "npc-ac5",
-          role: "Техник подстанции",
-          spawn: { x: 1.15, y: g, z: 1.35 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.6,
-          waypoints: [{ ...a.kppExitMain }],
-        },
-        {
-          id: "npc-ac6",
-          role: "Оператор ТГ-1",
-          spawn: { x: 0.56, y: g, z: -0.15 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 5.7,
-          waypoints: [{ x: 1.04, y: g, z: 1.6 }, { ...a.kppExitMain }],
-        },
-      ],
+      npcs: buildMassEvacuationNpcs(analysis, 1.24, "npc-acute"),
       radSources: [
         {
           id: "rad-acute-1",
@@ -496,56 +444,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         },
       ],
       exits,
-      npcs: [
-        {
-          id: "npc-lt1",
-          role: "Инженер ТГ-2",
-          spawn: { x: 1.4, y: g, z: 0.68 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 3.6,
-          waypoints: [{ x: 1.12, y: g, z: 2.35 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-lt2",
-          role: "Техник ЦОРО",
-          spawn: { x: 1.48, y: g, z: 1.15 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 3.8,
-          waypoints: [{ x: 1.25, y: g, z: 2.65 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-lt3",
-          role: "Специалист ГОиЧС",
-          spawn: { x: 1.18, y: g, z: 1.45 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 3.9,
-          waypoints: [{ ...a.kppExitMain }],
-        },
-        {
-          id: "npc-lt4",
-          role: "Лаборант ХЦ",
-          spawn: { x: -0.4, y: g, z: 1.15 },
-          targetExitId: "exit_kpp_west",
-          speedMetersPerSec: 3.7,
-          waypoints: [{ ...a.kppExitWest }],
-        },
-        {
-          id: "npc-lt5",
-          role: "Сотрудник АБК",
-          spawn: { x: 0.58, y: g, z: 1.35 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 3.8,
-          waypoints: [{ x: 0.98, y: g, z: 2.8 }, { ...a.kppExitMain }],
-        },
-        {
-          id: "npc-lt6",
-          role: "Дежурный КПП",
-          spawn: { x: 0.92, y: g, z: 2.45 },
-          targetExitId: "exit_kpp_main",
-          speedMetersPerSec: 3.5,
-          waypoints: [{ ...a.kppExitMain }],
-        },
-      ],
+      npcs: buildMassEvacuationNpcs(analysis, 0.88, "npc-long"),
       radSources: [
         {
           id: "rad-chronic-th2",

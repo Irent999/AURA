@@ -14,14 +14,34 @@ try {
   );
   app.commandLine.appendSwitch("enable-webgl");
   app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  app.commandLine.appendSwitch("ignore-certificate-errors");
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 } catch (err) {
   console.warn("[Electron] Failed to append WebXR/GPU switches:", err);
 }
 
-// Trust localhost/127.0.0.1 self-signed HTTPS certs when running VR dev:https
+function isLocalOrLanHttps(targetUrl) {
+  try {
+    const u = new URL(targetUrl);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname;
+    return (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "::1" ||
+      h.endsWith(".local") ||
+      /^192\.168\.\d+\.\d+$/.test(h) ||
+      /^10\.\d+\.\d+\.\d+$/.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Trust localhost/LAN self-signed HTTPS certs when running VR dev:https
 app.on("certificate-error", (event, _webContents, targetUrl, _error, _certificate, callback) => {
-  if (targetUrl.startsWith("https://127.0.0.1") || targetUrl.startsWith("https://localhost")) {
+  if (isLocalOrLanHttps(targetUrl)) {
     event.preventDefault();
     callback(true);
     return;
@@ -108,12 +128,34 @@ async function waitForServer(url, attempts = 120) {
 function configureXrPermissions() {
   try {
     const ses = session.defaultSession;
-    const allowedPerms = new Set(["fullscreen", "pointerLock", "media", "sensors", "xr", "webxr"]);
+    const allowedPerms = new Set([
+      "fullscreen",
+      "pointerLock",
+      "media",
+      "sensors",
+      "xr",
+      "webxr",
+      "hid",
+      "usb",
+    ]);
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(allowedPerms.has(permission));
     });
     ses.setPermissionCheckHandler((_wc, permission) => {
       return allowedPerms.has(permission);
+    });
+    if (typeof ses.setDevicePermissionHandler === "function") {
+      ses.setDevicePermissionHandler(() => true);
+    }
+    ses.webRequest.onHeadersReceived((details, callback) => {
+      const headers = { ...(details.responseHeaders || {}) };
+      const hasPolicy = Object.keys(headers).some((k) => k.toLowerCase() === "permissions-policy");
+      if (!hasPolicy) {
+        headers["Permissions-Policy"] = [
+          "xr-spatial-tracking=(self), accelerometer=(self), gyroscope=(self)",
+        ];
+      }
+      callback({ responseHeaders: headers });
     });
   } catch (err) {
     console.warn("[Electron] Failed to configure XR permissions:", err);
