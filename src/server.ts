@@ -319,11 +319,94 @@ async function handleMeteoApi(url: URL): Promise<Response> {
   }
 }
 
+async function handleLocalAssemblyApi(): Promise<Response> {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { Readable } = await import("node:stream");
+
+  const GLTF_BINARY_MAGIC = 0x46546c67;
+  const MIN_VALID_GLB_BYTES = 1024;
+  const resourcesDir =
+    process.env.AURA_RESOURCES_PATH ||
+    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+
+  const candidates = [
+    process.env.AURA_ASSEMBLY_PATH,
+    resourcesDir ? path.join(resourcesDir, "assembly.glb") : null,
+    resourcesDir ? path.join(resourcesDir, ".output", "public", "assembly.glb") : null,
+    path.resolve(process.cwd(), "public", "assembly.glb"),
+    path.resolve(process.cwd(), ".output", "public", "assembly.glb"),
+  ].filter((p): p is string => Boolean(p));
+
+  let lfsStub: { filePath: string; size: number } | null = null;
+
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) continue;
+      const size = stat.size;
+      const fd = fs.openSync(filePath, "r");
+      let isBinary = false;
+      let isPointer = false;
+      try {
+        const buf = Buffer.alloc(Math.min(128, size));
+        fs.readSync(fd, buf, 0, buf.length, 0);
+        const preview = buf.toString("utf8").trim();
+        if (preview.startsWith("version https://git-lfs.github.com/spec/v1")) {
+          isPointer = true;
+        } else if (size >= MIN_VALID_GLB_BYTES && buf.length >= 12) {
+          isBinary = buf.readUInt32LE(0) === GLTF_BINARY_MAGIC;
+        } else {
+          isPointer = true;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      if (isBinary) {
+        const nodeStream = fs.createReadStream(filePath);
+        const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+        return new Response(webStream, {
+          status: 200,
+          headers: {
+            "content-type": "model/gltf-binary",
+            "content-length": String(size),
+            "cache-control": "no-store",
+          },
+        });
+      }
+      if (isPointer && !lfsStub) {
+        lfsStub = { filePath, size };
+      }
+    } catch {
+      // Check next candidate path
+    }
+  }
+
+  if (lfsStub) {
+    return Response.json(
+      {
+        error: "LFS_POINTER",
+        size: lfsStub.size,
+        filePath: lfsStub.filePath,
+        hint: "git lfs pull",
+      },
+      { status: 409 },
+    );
+  }
+
+  return Response.json({ error: "NOT_FOUND" }, { status: 404 });
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     const url = new URL(request.url);
     if (url.pathname === "/api/meteo") {
       return handleMeteoApi(url);
+    }
+    if (url.pathname === "/api/assembly-glb") {
+      return handleLocalAssemblyApi();
     }
 
     try {

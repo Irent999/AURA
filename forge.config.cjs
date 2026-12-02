@@ -5,7 +5,7 @@ module.exports = {
   packagerConfig: {
     asar: true,
 
-    extraResource: [".output"],
+    extraResource: [".output", "public/assembly.glb"],
   },
 
   rebuildConfig: {},

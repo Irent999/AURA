@@ -19,12 +19,14 @@
     "preview:https": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "package": "electron-forge package",
-    "make": "electron-forge make",
-    "dist": "electron-builder --win nsis",
+    "verify:glb": "node electron/verify-glb.cjs",
+    "verify:glb:strict": "node electron/verify-glb.cjs --strict",
+    "package": "npm run verify:glb:strict && npm run build && npm run verify:glb:strict && electron-forge package",
+    "make": "npm run verify:glb:strict && npm run build && npm run verify:glb:strict && electron-forge make",
+    "dist": "npm run verify:glb:strict && npm run build && npm run verify:glb:strict && electron-builder --win nsis",
     "electron:dev": "electron .",
-    "electron:build": "npm run build && electron-builder --win --x64",
-    "electron-build": "npm run build && electron-builder --win --x64"
+    "electron:build": "npm run verify:glb:strict && npm run build && npm run verify:glb:strict && electron-builder --win --x64",
+    "electron-build": "npm run verify:glb:strict && npm run build && npm run verify:glb:strict && electron-builder --win --x64"
   },
   "overrides": {
     "rolldown": "1.2.1"
@@ -138,6 +140,10 @@
       {
         "from": ".output",
         "to": ".output"
+      },
+      {
+        "from": "public/assembly.glb",
+        "to": "assembly.glb"
       }
     ],
     "win": {

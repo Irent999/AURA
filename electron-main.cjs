@@ -1,6 +1,11 @@
 const { app, BrowserWindow, utilityProcess, shell, dialog, session } = require("electron");
+const fs = require("node:fs");
 const path = require("path");
+const { pathToFileURL } = require("node:url");
 const net = require("net");
+
+const GLTF_BINARY_MAGIC = 0x46546c67;
+const MIN_VALID_GLB_BYTES = 1024;
 
 let mainWindow = null;
 let serverProcess = null;
@@ -60,6 +65,60 @@ function getServerPath() {
   return path.join(getAppRoot(), ".output", "server", "index.mjs");
 }
 
+function inspectGlbFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const size = stat.size;
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(Math.min(128, size));
+      fs.readSync(fd, buf, 0, buf.length, 0);
+      const preview = buf.toString("utf8").trim();
+      if (preview.startsWith("version https://git-lfs.github.com/spec/v1")) {
+        return { status: "lfs_pointer", filePath, size };
+      }
+      if (size < MIN_VALID_GLB_BYTES || buf.length < 12) {
+        return { status: "too_small", filePath, size };
+      }
+      if (buf.readUInt32LE(0) !== GLTF_BINARY_MAGIC) {
+        return { status: "invalid", filePath, size };
+      }
+      return { status: "ok", filePath, size };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function resolveLocalAssemblyGlb() {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, "assembly.glb"),
+        path.join(process.resourcesPath, ".output", "public", "assembly.glb"),
+        path.join(path.dirname(app.getPath("exe")), "resources", "assembly.glb"),
+        path.join(app.getAppPath(), "public", "assembly.glb"),
+      ]
+    : [
+        path.join(app.getAppPath(), "public", "assembly.glb"),
+        path.join(app.getAppPath(), ".output", "public", "assembly.glb"),
+      ];
+
+  let firstStub = null;
+  for (const candidate of candidates) {
+    const info = inspectGlbFile(candidate);
+    if (!info) continue;
+    if (info.status === "ok") {
+      return info;
+    }
+    if (!firstStub) firstStub = info;
+  }
+  return firstStub || { status: "missing", filePath: candidates[0], size: 0 };
+}
+
 function findFreePort(preferred) {
   return new Promise((resolve) => {
     const tryListen = (p) => {
@@ -75,7 +134,7 @@ function findFreePort(preferred) {
   });
 }
 
-function startServer() {
+function startServer(assemblyInfo) {
   const serverPath = getServerPath();
   console.log("Starting Nitro server:", serverPath, "port", port);
 
@@ -86,6 +145,10 @@ function startServer() {
       NODE_ENV: "production",
       PORT: String(port),
       HOST: "127.0.0.1",
+      AURA_RESOURCES_PATH: app.isPackaged ? process.resourcesPath : app.getAppPath(),
+      ...(assemblyInfo && assemblyInfo.status === "ok"
+        ? { AURA_ASSEMBLY_PATH: assemblyInfo.filePath }
+        : {}),
     },
     stdio: "pipe",
   });
@@ -165,11 +228,26 @@ function configureXrPermissions() {
 async function createWindow() {
   configureXrPermissions();
 
+  const assemblyInfo = resolveLocalAssemblyGlb();
+  if (assemblyInfo.status === "ok") {
+    console.log(
+      `[Electron] Local binary assembly.glb ready (${(assemblyInfo.size / 1048576).toFixed(1)} MB): ${assemblyInfo.filePath}`,
+    );
+  } else if (assemblyInfo.status === "lfs_pointer") {
+    console.warn(
+      `[Electron] WARNING: Local assembly.glb is a Git LFS pointer (${assemblyInfo.size} B) at ${assemblyInfo.filePath}. Run "git lfs pull" and rebuild.`,
+    );
+  } else {
+    console.warn(
+      `[Electron] WARNING: Local binary assembly.glb not found (${assemblyInfo.status}) at ${assemblyInfo.filePath}.`,
+    );
+  }
+
   const customUrl = process.env.AURA_APP_URL;
   let url = customUrl;
   if (!url) {
     port = await findFreePort(port);
-    startServer();
+    startServer(assemblyInfo);
     url = `http://127.0.0.1:${port}`;
     const serverReady = await waitForServer(url);
     if (!serverReady) {
@@ -179,6 +257,17 @@ async function createWindow() {
       return;
     }
   }
+
+  const electronMeta = {
+    isPackaged: app.isPackaged,
+    resourcesPath: app.isPackaged ? process.resourcesPath : app.getAppPath(),
+    assemblyStatus: assemblyInfo.status,
+    assemblySizeBytes: assemblyInfo.size,
+    assemblyFileUrl:
+      assemblyInfo.status === "ok" && assemblyInfo.filePath
+        ? pathToFileURL(assemblyInfo.filePath).href
+        : null,
+  };
 
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -192,6 +281,10 @@ async function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webgl: true,
+      preload: path.join(__dirname, "electron", "preload.cjs"),
+      additionalArguments: [
+        `--aura-electron-meta=${encodeURIComponent(JSON.stringify(electronMeta))}`,
+      ],
     },
   });
 

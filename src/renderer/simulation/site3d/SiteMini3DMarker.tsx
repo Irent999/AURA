@@ -160,7 +160,7 @@ export function SiteMini3DMarker({ lat, lon, onOpenModal }: SiteMini3DMarkerProp
 
     let glbMiniGroup: THREE.Group | null = null;
 
-    loadAssemblyGltf()
+    loadAssemblyGltf({ allowRemoteFallback: false })
       .then((gltf) => {
         if (cancelled) return;
         const analysis = analyzeAssemblySite(gltf);

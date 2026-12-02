@@ -146,6 +146,54 @@ export const HeatmapLayer = ({ points }: HeatmapLayerProps) => {
           },
         });
 
+        // Ensure leaflet.heat's 2D canvas is created with willReadFrequently: true
+        const heatProto = (
+          L as unknown as {
+            HeatLayer?: {
+              prototype?: {
+                _initCanvas?: ((this: HeatLayerInternal) => void) & {
+                  __auraWillReadPatched?: boolean;
+                };
+              };
+            };
+          }
+        ).HeatLayer?.prototype;
+        if (
+          heatProto &&
+          typeof heatProto._initCanvas === "function" &&
+          !heatProto._initCanvas.__auraWillReadPatched
+        ) {
+          const origInitCanvas = heatProto._initCanvas;
+          const patchedInitCanvas = function (this: HeatLayerInternal) {
+            const proto = HTMLCanvasElement.prototype;
+            const origGetContext = proto.getContext;
+            proto.getContext = function patchedGetContext(
+              this: HTMLCanvasElement,
+              contextId: string,
+              options?: unknown,
+            ) {
+              if (contextId === "2d") {
+                const opts =
+                  options && typeof options === "object"
+                    ? {
+                        willReadFrequently: true,
+                        ...(options as CanvasRenderingContext2DSettings),
+                      }
+                    : { willReadFrequently: true };
+                return origGetContext.call(this, "2d", opts);
+              }
+              return origGetContext.call(this, contextId as never, options as never);
+            } as typeof proto.getContext;
+            try {
+              return origInitCanvas.call(this);
+            } finally {
+              proto.getContext = origGetContext;
+            }
+          } as ((this: HeatLayerInternal) => void) & { __auraWillReadPatched?: boolean };
+          patchedInitCanvas.__auraWillReadPatched = true;
+          heatProto._initCanvas = patchedInitCanvas;
+        }
+
         // Guard leaflet.heat's internal _redraw against 0-width canvas getImageData errors
         const originalRedraw = layer._redraw;
         if (typeof originalRedraw === "function") {

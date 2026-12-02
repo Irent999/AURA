@@ -9,12 +9,62 @@ import type {
 } from "./types";
 
 const ASSEMBLY_GLB_URL = "/assembly.glb";
+const ASSEMBLY_LOCAL_API_URL = "/api/assembly-glb";
 const ASSEMBLY_LFS_FALLBACK_URL =
   "https://media.githubusercontent.com/media/Irent999/AURA/main/public/assembly.glb";
 const GLTF_BINARY_MAGIC = 0x46546c67; // "glTF" little-endian
+const MIN_VALID_GLB_BYTES = 1024;
+const HEADER_FETCH_TIMEOUT_MS = 12_000;
+
+interface ElectronBridgeMeta {
+  isElectron?: boolean;
+  isPackaged?: boolean;
+  resourcesPath?: string | null;
+  assemblyStatus?: string;
+  assemblySizeBytes?: number;
+  assemblyFileUrl?: string | null;
+}
+
+function getElectronBridge(): ElectronBridgeMeta | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as { __AURA_ELECTRON__?: ElectronBridgeMeta };
+  return w.__AURA_ELECTRON__ ?? null;
+}
+
+export function isOfflineOrElectronRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.location.protocol === "file:") return true;
+  if (getElectronBridge()?.isElectron) return true;
+  if (typeof navigator !== "undefined" && navigator.userAgent.includes("Electron")) return true;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  return false;
+}
+
+function getLocalAssemblyCandidates(): string[] {
+  const bridge = getElectronBridge();
+  const isFile = typeof window !== "undefined" && window.location.protocol === "file:";
+  const candidates: string[] = [];
+
+  if (isFile) {
+    if (bridge?.assemblyFileUrl) candidates.push(bridge.assemblyFileUrl);
+    candidates.push(
+      "./assembly.glb",
+      "../assembly.glb",
+      "./public/assembly.glb",
+      "../public/assembly.glb",
+      "../Resources/assembly.glb",
+      ASSEMBLY_GLB_URL,
+    );
+  } else {
+    candidates.push(ASSEMBLY_GLB_URL, "./assembly.glb", ASSEMBLY_LOCAL_API_URL);
+  }
+
+  return Array.from(new Set(candidates));
+}
 
 let cachedGltfPromise: Promise<GLTF> | null = null;
 let cachedGltf: GLTF | null = null;
+let loggedLfsDiagnostic = false;
 
 export function getCachedAssemblyGltf(): GLTF | null {
   return cachedGltf;
@@ -24,14 +74,40 @@ class LFS_POINTER_ERROR extends Error {
   constructor(
     public readonly url: string,
     public readonly preview: string,
+    public readonly byteLength: number,
   ) {
-    super(`Git LFS pointer at ${url}`);
+    super(`Git LFS pointer at ${url} (${byteLength} B)`);
   }
 }
 
-async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
-  const resp = await fetch(url);
+async function fetchValidGlbBuffer(
+  url: string,
+  headerTimeoutMs: number = HEADER_FETCH_TIMEOUT_MS,
+): Promise<ArrayBuffer> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), headerTimeoutMs);
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+
   const contentType = resp.headers.get("content-type") ?? "";
+
+  if (resp.status === 409 && contentType.includes("application/json")) {
+    const info = (await resp.json().catch(() => ({}))) as { size?: number; error?: string };
+    if (info.error === "LFS_POINTER") {
+      throw new LFS_POINTER_ERROR(
+        url,
+        "version https://git-lfs.github.com/spec/v1",
+        info.size ?? 0,
+      );
+    }
+  }
 
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} при загрузке ${url} (${contentType || "unknown"})`);
@@ -39,7 +115,16 @@ async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
 
   const buffer = await resp.arrayBuffer();
   if (buffer.byteLength < 12) {
-    throw new Error(`Файл ${url} повреждён или пуст (${buffer.byteLength} байт)`);
+    throw new LFS_POINTER_ERROR(url, `empty (${buffer.byteLength} B)`, buffer.byteLength);
+  }
+
+  const preview = new TextDecoder().decode(buffer.slice(0, 128)).trim();
+  if (preview.startsWith("version https://git-lfs.github.com/spec/v1")) {
+    throw new LFS_POINTER_ERROR(url, preview, buffer.byteLength);
+  }
+
+  if (buffer.byteLength < MIN_VALID_GLB_BYTES) {
+    throw new LFS_POINTER_ERROR(url, preview, buffer.byteLength);
   }
 
   const view = new DataView(buffer);
@@ -48,52 +133,86 @@ async function fetchValidGlbBuffer(url: string): Promise<ArrayBuffer> {
     return buffer;
   }
 
-  const preview = new TextDecoder().decode(buffer.slice(0, 120)).trim();
-  if (preview.startsWith("version https://git-lfs.github.com")) {
-    throw new LFS_POINTER_ERROR(url, preview);
-  }
   if (
     contentType.includes("text/html") ||
     preview.startsWith("<!DOCTYPE") ||
     preview.startsWith("<html") ||
     preview.startsWith("<")
   ) {
-    console.error(
-      `[AURA-RAD] Ожидался бинарный GLB по пути "${url}", но сервер вернул HTML (${contentType}, ${buffer.byteLength} Б).`,
-    );
     throw new Error(
-      `Сервер вернул HTML вместо 3D-модели (${url}). Проверьте наличие public/assembly.glb.`,
+      `Сервер вернул HTML вместо 3D-модели (${url}). Проверьте наличие бинарного public/assembly.glb.`,
     );
   }
 
-  console.error(
-    `[AURA-RAD] Некорректный заголовок файла "${url}" (Content-Type: ${contentType}, первые байты: ${preview.slice(0, 40)})`,
-  );
   throw new Error(`Некорректный формат файла модели по пути ${url}`);
 }
 
+export interface LoadAssemblyOptions {
+  allowRemoteFallback?: boolean;
+}
+
 /**
- * Loads /assembly.glb once and caches the parsed GLTF across both
+ * Loads binary assembly.glb once and caches the parsed GLTF across both
  * the Leaflet mini-3D marker and the full interactive assembly modal.
+ * Always prioritizes local files (localhost, file://, Electron resourcesPath)
+ * and never blocks offline/Electron builds on external LFS downloads.
  */
-export function loadAssemblyGltf(): Promise<GLTF> {
+export function loadAssemblyGltf(options?: LoadAssemblyOptions): Promise<GLTF> {
   if (cachedGltf) return Promise.resolve(cachedGltf);
+
+  const allowRemote = options?.allowRemoteFallback ?? !isOfflineOrElectronRuntime();
+
   if (!cachedGltfPromise) {
     const loader = new GLTFLoader();
     cachedGltfPromise = (async () => {
-      let buffer: ArrayBuffer;
-      try {
-        buffer = await fetchValidGlbBuffer(ASSEMBLY_GLB_URL);
-      } catch (err) {
-        if (err instanceof LFS_POINTER_ERROR) {
-          console.warn(
-            `[AURA-RAD] "${err.url}" является Git LFS pointer-файлом. Загрузка бинарного GLB из резервного LFS-источника...`,
-          );
-          buffer = await fetchValidGlbBuffer(ASSEMBLY_LFS_FALLBACK_URL);
-        } else {
-          throw err;
+      const localCandidates = getLocalAssemblyCandidates();
+      let buffer: ArrayBuffer | null = null;
+      let sawLfsPointer: LFS_POINTER_ERROR | null = null;
+      let lastError: unknown = null;
+
+      for (const candidate of localCandidates) {
+        try {
+          buffer = await fetchValidGlbBuffer(candidate, 10_000);
+          break;
+        } catch (err) {
+          if (err instanceof LFS_POINTER_ERROR) {
+            if (!sawLfsPointer) sawLfsPointer = err;
+          } else {
+            lastError = err;
+          }
         }
       }
+
+      if (!buffer && sawLfsPointer) {
+        const diagnostic =
+          `Локальный файл ${sawLfsPointer.url} является Git LFS pointer-заглушкой (${sawLfsPointer.byteLength} Б) ` +
+          `вместо бинарной 3D-модели (~122 МБ). Выполните: "git lfs install && git lfs pull", ` +
+          `проверьте размер public/assembly.glb и пересоберите проект (npm run build / npm run electron:build).`;
+
+        if (!loggedLfsDiagnostic) {
+          loggedLfsDiagnostic = true;
+          console.warn(`[AURA-RAD] ${diagnostic}`);
+        }
+
+        if (allowRemote && !isOfflineOrElectronRuntime()) {
+          try {
+            buffer = await fetchValidGlbBuffer(ASSEMBLY_LFS_FALLBACK_URL, 10_000);
+          } catch {
+            throw new Error(diagnostic);
+          }
+        } else {
+          throw new Error(diagnostic);
+        }
+      }
+
+      if (!buffer) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error(
+              "Не найден локальный бинарный файл assembly.glb. Выполните git lfs pull и пересоберите приложение.",
+            );
+      }
+
       const gltf = await loader.parseAsync(buffer, "/");
       cachedGltf = gltf;
       return gltf;

@@ -287,7 +287,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     renderer.toneMappingExposure = 1.08;
     renderer.localClippingEnabled = true;
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
     container.appendChild(renderer.domElement);
@@ -886,7 +886,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       renderer.toneMappingExposure = 1.08;
       renderer.localClippingEnabled = true;
       renderer.shadowMap.enabled = !isSoftwareGl;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.xr.enabled = true;
       renderer.xr.setReferenceSpaceType("local-floor");
       rebuildEnvironmentMap();
