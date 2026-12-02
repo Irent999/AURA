@@ -31,7 +31,11 @@ import {
   type VrHandToolRig,
   type WaterJetRig,
 } from "./proceduralEntities";
-import { resolveHorizontalCollision, sampleBuildingAnchorY, sampleSurfaceY } from "./raycastGround";
+import {
+  resolveHorizontalCollision,
+  resolveHotspotSurfacePosition,
+  sampleSurfaceY,
+} from "./raycastGround";
 import {
   computeLiveDosimeter,
   getReactorSplitCameraTargets,
@@ -500,6 +504,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       groundTargets: [],
       wallTargets: [],
       walkableSurfaceTargets: [],
+      allSiteMeshes: [],
       buildingMeshes: {},
     };
     let clippableMaterials: THREE.Material[] = [];
@@ -1066,42 +1071,58 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         exitGates.push(gate);
       }
 
-      // 2. Strictly Building- and Equipment-Anchored Fire, Smoke & Reactor Explosion Rigs (Raycaster verified)
+      // 2. Strictly Building- and Equipment-Anchored Fire, Smoke & Reactor Explosion Rigs (Raycaster + Box3 verified)
+      genplanRoot?.updateMatrixWorld(true);
+      const getFallbackBounds = (prefix?: string) => {
+        const a = siteAnalysis!.anchors;
+        switch (prefix) {
+          case "CAD 017":
+            return a.reactor1Bounds;
+          case "CAD 019":
+            return a.reactor1CoreBounds;
+          case "CAD 080":
+            return a.turbine1Bounds;
+          case "CAD 124":
+            return a.reactor2Bounds;
+          case "CAD 125":
+            return a.turbine2Bounds;
+          case "CAD 169":
+            return a.ventStack1Bounds;
+          case "CAD 1102":
+            return a.oruBounds;
+          default:
+            return undefined;
+        }
+      };
+
       let hasReactor1Explosion = false;
       for (const fSpec of def.hotspots) {
-        const baseY = sampleSurfaceY(
-          fSpec.position.x,
-          fSpec.position.z,
-          raycastTargets.groundTargets,
-          g,
-        );
-        const expectedY = baseY + (fSpec.elevationMeters ?? 0) * s;
-
-        let y = expectedY;
-        if (fSpec.targetCadPrefix === "CAD 169") {
-          y = siteAnalysis.anchors.ventStack1Bounds.max.y - 1.5 * s;
-        } else if (fSpec.targetCadPrefix) {
-          y = sampleBuildingAnchorY(
-            fSpec.position.x,
-            fSpec.position.z,
-            raycastTargets.buildingMeshes[fSpec.targetCadPrefix],
-            baseY,
-            s,
-            fSpec.anchorMode ?? "roof",
-            expectedY,
-          );
-        }
+        const anchored = resolveHotspotSurfacePosition({
+          desiredX: fSpec.position.x,
+          desiredZ: fSpec.position.z,
+          elevationMeters: fSpec.elevationMeters,
+          anchorMode: fSpec.anchorMode ?? "roof",
+          targetCadPrefix: fSpec.targetCadPrefix,
+          targetMeshes: fSpec.targetCadPrefix
+            ? raycastTargets.buildingMeshes[fSpec.targetCadPrefix]
+            : undefined,
+          allSiteMeshes: raycastTargets.allSiteMeshes,
+          groundTargets: raycastTargets.groundTargets,
+          groundBaseY: g,
+          unitScale: s,
+          fallbackBounds: getFallbackBounds(fSpec.targetCadPrefix),
+        });
 
         const rig = createFireSmokeRig(s, fSpec.radiusMeters, fSpec.behavior);
-        rig.group.position.set(fSpec.position.x, y, fSpec.position.z);
+        rig.group.position.set(anchored.x, anchored.y, anchored.z);
         scenarioGroup.add(rig.group);
 
         let explosionRig: ReactorExplosionRig | null = null;
         if (fSpec.isReactorExplosion) {
           explosionRig = createReactorExplosionRig(s, fSpec.radiusMeters);
-          explosionRig.group.position.set(fSpec.position.x, y, fSpec.position.z);
+          explosionRig.group.position.set(anchored.x, anchored.y, anchored.z);
           scenarioGroup.add(explosionRig.group);
-          if (Math.abs(fSpec.position.x - siteAnalysis.anchors.reactor1.x) < 0.4) {
+          if (Math.abs(anchored.x - siteAnalysis.anchors.reactor1.x) < 0.4) {
             hasReactor1Explosion = true;
           }
         }
@@ -1109,7 +1130,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         activeFires.push({
           id: fSpec.id,
           label: fSpec.label,
-          pos: new THREE.Vector3(fSpec.position.x, y, fSpec.position.z),
+          pos: new THREE.Vector3(anchored.x, anchored.y, anchored.z),
           radiusMeters: fSpec.radiusMeters,
           intensity: fSpec.intensity,
           isReactorExplosion: Boolean(fSpec.isReactorExplosion),
@@ -1121,8 +1142,21 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       // Standby Reactor 1 internal explosion rig inside CAD 019 core for "Реактор (2 части)"
       if (!hasReactor1Explosion) {
         const rc = siteAnalysis.anchors.reactor1CoreBounds;
+        const standbyPos = resolveHotspotSurfacePosition({
+          desiredX: rc.center.x,
+          desiredZ: rc.center.z,
+          elevationMeters: 35,
+          anchorMode: "interior_exact",
+          targetCadPrefix: "CAD 019",
+          targetMeshes: raycastTargets.buildingMeshes["CAD 019"],
+          allSiteMeshes: raycastTargets.allSiteMeshes,
+          groundTargets: raycastTargets.groundTargets,
+          groundBaseY: g,
+          unitScale: s,
+          fallbackBounds: rc,
+        });
         standbyReactorExplosion = createReactorExplosionRig(s, 9.0);
-        standbyReactorExplosion.group.position.set(rc.center.x, rc.center.y, rc.center.z);
+        standbyReactorExplosion.group.position.set(standbyPos.x, standbyPos.y, standbyPos.z);
         standbyReactorExplosion.group.visible = false;
         scenarioGroup.add(standbyReactorExplosion.group);
       }

@@ -292,7 +292,21 @@ function isGroundPadName(name: string): boolean {
 
 function matchesPrefix(name: string, prefix: string): boolean {
   const norm = normalizeCadName(name);
-  return norm === prefix || norm.startsWith(`${prefix} `) || norm.startsWith(`${prefix}.`);
+  if (!norm.startsWith(prefix)) return false;
+  if (norm.length === prefix.length) return true;
+  const next = norm.charAt(prefix.length);
+  return next === " " || next === "." || next === "·" || next === "-" || next === "/";
+}
+
+function hasPrefixInHierarchy(obj: THREE.Object3D, prefix: string): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (cur.name && matchesPrefix(cur.name, prefix)) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
 }
 
 function toBoundingBoxInfo(box: THREE.Box3): SiteBoundingBoxInfo {
@@ -361,7 +375,7 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
     const unionBox = new THREE.Box3();
     genplanScene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
-      if (matchesPrefix(obj.name || "", prefix)) {
+      if (hasPrefixInHierarchy(obj, prefix)) {
         tempBox.setFromObject(obj);
         if (!tempBox.isEmpty()) {
           unionBox.union(tempBox);
@@ -374,8 +388,8 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
   const findFirstMeshCenter = (prefix: string): Vec3Tuple | null => {
     let found: Vec3Tuple | null = null;
     genplanScene.traverse((obj) => {
-      if (found) return;
-      if (matchesPrefix(obj.name || "", prefix)) {
+      if (found || !(obj instanceof THREE.Mesh)) return;
+      if (hasPrefixInHierarchy(obj, prefix)) {
         tempBox.setFromObject(obj);
         if (!tempBox.isEmpty()) {
           tempBox.getCenter(tempCenter);
@@ -546,6 +560,7 @@ export function buildFullGenplanInstance(
   const groundTargets: THREE.Object3D[] = [];
   const wallTargets: THREE.Object3D[] = [];
   const walkableSurfaceTargets: THREE.Object3D[] = [];
+  const allSiteMeshes: THREE.Object3D[] = [];
   const buildingMeshes: Record<string, THREE.Object3D[]> = {};
   for (const prefix of BUILDING_PREFIXES) {
     buildingMeshes[prefix] = [];
@@ -592,7 +607,7 @@ export function buildFullGenplanInstance(
     }
 
     for (const prefix of BUILDING_PREFIXES) {
-      if (matchesPrefix(name, prefix)) {
+      if (hasPrefixInHierarchy(obj, prefix)) {
         buildingMeshes[prefix]!.push(obj);
       }
     }
@@ -600,6 +615,10 @@ export function buildFullGenplanInstance(
     box.setFromObject(obj);
     box.getSize(size);
     obj.castShadow = isCadStructureName(name) && (size.x > 0.2 || size.z > 0.2 || size.y > 0.16);
+
+    if (!isOuterBackdropName(name)) {
+      allSiteMeshes.push(obj);
+    }
 
     const isWalkableFloorOrPad =
       isGroundPadName(name) ||
@@ -614,11 +633,11 @@ export function buildFullGenplanInstance(
       wallTargets.push(obj);
       // Interior reactor & turbine hall structures have elevated walkways/decks
       if (
-        matchesPrefix(name, "CAD 017") ||
-        matchesPrefix(name, "CAD 080") ||
-        matchesPrefix(name, "CAD 124") ||
-        matchesPrefix(name, "CAD 125") ||
-        matchesPrefix(name, "CAD 1102")
+        hasPrefixInHierarchy(obj, "CAD 017") ||
+        hasPrefixInHierarchy(obj, "CAD 080") ||
+        hasPrefixInHierarchy(obj, "CAD 124") ||
+        hasPrefixInHierarchy(obj, "CAD 125") ||
+        hasPrefixInHierarchy(obj, "CAD 1102")
       ) {
         walkableSurfaceTargets.push(obj);
       }
@@ -627,7 +646,13 @@ export function buildFullGenplanInstance(
 
   return {
     root,
-    raycastTargets: { groundTargets, wallTargets, walkableSurfaceTargets, buildingMeshes },
+    raycastTargets: {
+      groundTargets,
+      wallTargets,
+      walkableSurfaceTargets,
+      allSiteMeshes,
+      buildingMeshes,
+    },
     clippableMaterials: Array.from(clippableMaterialsSet),
   };
 }

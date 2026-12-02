@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { SiteBoundingBoxInfo, Vec3Tuple } from "./types";
 
 const _downRayOrigin = new THREE.Vector3();
 const _downRayDir = new THREE.Vector3(0, -1, 0);
@@ -56,13 +57,327 @@ export function sampleSurfaceY(
   return fallbackY;
 }
 
-const ANCHOR_PROBE_OFFSETS: readonly [number, number][] = [
-  [0, 0],
-  [0.025, 0],
-  [-0.025, 0],
-  [0, 0.025],
-  [0, -0.025],
-];
+const _anchorObjBox = new THREE.Box3();
+const _anchorTempBox = new THREE.Box3();
+
+function isEffectObjectOrHidden(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return true;
+    const n = cur.name || "";
+    if (n === "AURA_FIRE_RIG" || n === "Reactor_Core_Explosion") {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return obj instanceof THREE.Points || obj instanceof THREE.Line || obj instanceof THREE.Sprite;
+}
+
+function filterSurfaceMeshes(meshes: THREE.Object3D[] | undefined): THREE.Object3D[] {
+  if (!meshes || meshes.length === 0) return [];
+  return meshes.filter((m) => !isEffectObjectOrHidden(m));
+}
+
+function computeBoundingBoxFromTargets(
+  meshes: THREE.Object3D[],
+  fallbackBounds?: SiteBoundingBoxInfo,
+): THREE.Box3 | null {
+  _anchorObjBox.makeEmpty();
+  for (const m of meshes) {
+    if (isEffectObjectOrHidden(m)) continue;
+    _anchorTempBox.setFromObject(m);
+    if (!_anchorTempBox.isEmpty()) {
+      _anchorObjBox.union(_anchorTempBox);
+    }
+  }
+  if (!_anchorObjBox.isEmpty()) {
+    return _anchorObjBox.clone();
+  }
+  if (fallbackBounds) {
+    return new THREE.Box3(
+      new THREE.Vector3(fallbackBounds.min.x, fallbackBounds.min.y, fallbackBounds.min.z),
+      new THREE.Vector3(fallbackBounds.max.x, fallbackBounds.max.y, fallbackBounds.max.z),
+    );
+  }
+  return null;
+}
+
+export interface ResolveHotspotSurfaceParams {
+  desiredX: number;
+  desiredZ: number;
+  elevationMeters?: number;
+  anchorMode?: "ground" | "roof" | "interior_exact";
+  targetCadPrefix?: string;
+  targetMeshes?: THREE.Object3D[];
+  allSiteMeshes: THREE.Object3D[];
+  groundTargets: THREE.Object3D[];
+  groundBaseY: number;
+  unitScale: number;
+  fallbackBounds?: SiteBoundingBoxInfo;
+}
+
+/**
+ * Anchors a fire/smoke/explosion hotspot onto a real scene surface:
+ * 1. Downward Raycaster against the target CAD building/equipment meshes (excluding effect rigs),
+ *    scanning nearby radial offsets or the target footprint if the exact center falls on a gap.
+ * 2. Downward Raycaster against all visible scene building/terrain meshes at (x, z).
+ * 3. Box3 surface of the target building (with (x, z) clamped inside the box) or terrain height,
+ *    always applying a small positive vertical offset so the base glow sits flush on the surface.
+ */
+export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParams): Vec3Tuple {
+  const {
+    desiredX,
+    desiredZ,
+    elevationMeters = 0,
+    anchorMode = "roof",
+    targetCadPrefix,
+    targetMeshes,
+    allSiteMeshes,
+    groundTargets,
+    groundBaseY,
+    unitScale,
+    fallbackBounds,
+  } = params;
+
+  const surfaceOffset = 0.08 * unitScale;
+  const cleanTargetMeshes = filterSurfaceMeshes(targetMeshes);
+  const cleanAllMeshes = filterSurfaceMeshes(allSiteMeshes);
+  const cleanGroundTargets = filterSurfaceMeshes(groundTargets);
+
+  const groundY = sampleSurfaceY(desiredX, desiredZ, cleanGroundTargets, groundBaseY);
+  const targetBox = computeBoundingBoxFromTargets(cleanTargetMeshes, fallbackBounds);
+  const expectedY = groundY + elevationMeters * unitScale;
+  const maxSceneY = Math.max(4.0, (targetBox?.max.y ?? expectedY) + 2.0);
+
+  const castDownAllHits = (px: number, pz: number, meshes: THREE.Object3D[], rayTop: number) => {
+    if (meshes.length === 0) return [] as THREE.Intersection[];
+    _downRayOrigin.set(px, rayTop, pz);
+    _downRaycaster.set(_downRayOrigin, _downRayDir);
+    _downRaycaster.near = 0;
+    _downRaycaster.far = Math.max(1.0, rayTop - (groundBaseY - 2.0));
+    return _downRaycaster.intersectObjects(meshes, false);
+  };
+
+  // Build radial probe offsets around (desiredX, desiredZ)
+  const radialRadiiMeters = [0, 2.5, 5.5, 9.5, 14.5];
+  const probePoints: Array<{ x: number; z: number }> = [];
+  for (const rm of radialRadiiMeters) {
+    if (rm === 0) {
+      probePoints.push({ x: desiredX, z: desiredZ });
+      continue;
+    }
+    const rad = rm * unitScale;
+    const count = rm <= 3 ? 4 : 8;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const px = desiredX + Math.cos(ang) * rad;
+      const pz = desiredZ + Math.sin(ang) * rad;
+      if (
+        !targetBox ||
+        (px >= targetBox.min.x - 1 * unitScale &&
+          px <= targetBox.max.x + 1 * unitScale &&
+          pz >= targetBox.min.z - 1 * unitScale &&
+          pz <= targetBox.max.z + 1 * unitScale)
+      ) {
+        probePoints.push({ x: px, z: pz });
+      }
+    }
+  }
+  if (targetBox) {
+    const cx = (targetBox.min.x + targetBox.max.x) * 0.5;
+    const cz = (targetBox.min.z + targetBox.max.z) * 0.5;
+    probePoints.push({ x: cx, z: cz });
+  }
+
+  // --- Stage 1: Target Building / Equipment Raycaster ---
+  if (cleanTargetMeshes.length > 0) {
+    if (anchorMode === "ground") {
+      for (const pt of probePoints) {
+        const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
+        const lowHit = hits.find((h) => h.point.y >= groundY - 0.5 * unitScale);
+        if (lowHit) {
+          return {
+            x: pt.x,
+            y: Math.max(groundY + surfaceOffset, lowHit.point.y + surfaceOffset),
+            z: pt.z,
+          };
+        }
+      }
+    } else if (anchorMode === "interior_exact") {
+      // For interior equipment (TG-1, TG-2, Reactor Core): prefer internal surface hits near expectedY
+      // while avoiding exterior roofs far above expectedY and never floating in empty air.
+      const isCoreTarget = targetCadPrefix === "CAD 019";
+      const rayTop = isCoreTarget
+        ? Math.max(expectedY + 12 * unitScale, (targetBox?.max.y ?? expectedY) + 1.0)
+        : Math.max(expectedY + 12 * unitScale, maxSceneY);
+
+      let bestHit: { x: number; y: number; z: number; score: number } | null = null;
+      for (let idx = 0; idx < probePoints.length; idx++) {
+        const pt = probePoints[idx]!;
+        const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, rayTop);
+        for (const h of hits) {
+          const hy = h.point.y;
+          if (hy < groundBaseY - 0.2 * unitScale) continue;
+          // For turbine halls (CAD 080 / CAD 125), ignore outer roof hits > 34m when anchoring interior TG
+          if (!isCoreTarget && hy > groundY + 34 * unitScale) continue;
+          const distFromDesired = Math.hypot(pt.x - desiredX, pt.z - desiredZ);
+          const elevDiff = Math.abs(hy - expectedY);
+          const score = elevDiff + distFromDesired * 0.45;
+          if (!bestHit || score < bestHit.score) {
+            bestHit = { x: pt.x, y: hy, z: pt.z, score };
+          }
+        }
+        if (idx === 0 && bestHit && Math.abs(bestHit.y - expectedY) <= 8 * unitScale) {
+          break;
+        }
+      }
+
+      if (bestHit) {
+        return {
+          x: bestHit.x,
+          y: Math.max(groundBaseY + surfaceOffset, bestHit.y + surfaceOffset),
+          z: bestHit.z,
+        };
+      }
+    } else {
+      // "roof" mode: find real exterior roof / dome / stack top triangle
+      // Tall narrow vent stack (CAD 169): scan across bounding box to lock directly onto stack rim
+      if (targetCadPrefix === "CAD 169" && targetBox) {
+        let highestStackHit: { x: number; y: number; z: number } | null = null;
+        const gridSteps = 5;
+        for (let ix = 0; ix < gridSteps; ix++) {
+          const fx = ix / (gridSteps - 1);
+          const px = targetBox.min.x + (targetBox.max.x - targetBox.min.x) * (0.1 + 0.8 * fx);
+          for (let iz = 0; iz < gridSteps; iz++) {
+            const fz = iz / (gridSteps - 1);
+            const pz = targetBox.min.z + (targetBox.max.z - targetBox.min.z) * (0.1 + 0.8 * fz);
+            const hits = castDownAllHits(px, pz, cleanTargetMeshes, maxSceneY);
+            if (hits.length > 0) {
+              const topY = hits[0]!.point.y;
+              if (!highestStackHit || topY > highestStackHit.y) {
+                highestStackHit = { x: px, y: topY, z: pz };
+              }
+            }
+          }
+        }
+        // Also probe exact desired (x, z)
+        const centerHits = castDownAllHits(desiredX, desiredZ, cleanTargetMeshes, maxSceneY);
+        if (centerHits.length > 0) {
+          const cy = centerHits[0]!.point.y;
+          if (!highestStackHit || cy >= highestStackHit.y - 3 * unitScale) {
+            highestStackHit = { x: desiredX, y: cy, z: desiredZ };
+          }
+        }
+        if (highestStackHit) {
+          return {
+            x: highestStackHit.x,
+            y: highestStackHit.y + surfaceOffset,
+            z: highestStackHit.z,
+          };
+        }
+      }
+
+      // Open switchyard (CAD 1102 ORU): stay on equipment/transformer height (<= 11m), avoid high lightning masts
+      if (targetCadPrefix === "CAD 1102") {
+        let bestOruHit: { x: number; y: number; z: number } | null = null;
+        for (const pt of probePoints) {
+          const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, groundY + 14 * unitScale);
+          for (const h of hits) {
+            if (h.point.y >= groundY - 0.1 * unitScale && h.point.y <= groundY + 10 * unitScale) {
+              bestOruHit = { x: pt.x, y: h.point.y, z: pt.z };
+              break;
+            }
+          }
+          if (bestOruHit) break;
+        }
+        if (bestOruHit) {
+          return {
+            x: bestOruHit.x,
+            y: Math.max(groundY + surfaceOffset, bestOruHit.y + surfaceOffset),
+            z: bestOruHit.z,
+          };
+        }
+      }
+
+      // Standard roofs & reactor containment domes
+      for (const pt of probePoints) {
+        const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
+        if (hits.length > 0) {
+          const topY = hits[0]!.point.y;
+          if (topY >= groundBaseY - 0.2 * unitScale) {
+            return {
+              x: pt.x,
+              y: topY + surfaceOffset,
+              z: pt.z,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // --- Stage 2: General Site Geometry Raycaster Fallback (excluding fire/smoke rigs) ---
+  if (cleanAllMeshes.length > 0) {
+    for (let i = 0; i < Math.min(probePoints.length, 9); i++) {
+      const pt = probePoints[i]!;
+      const hits = castDownAllHits(pt.x, pt.z, cleanAllMeshes, maxSceneY);
+      if (hits.length > 0) {
+        if (anchorMode === "interior_exact") {
+          let closest = hits[0]!;
+          let minDiff = Math.abs(closest.point.y - expectedY);
+          for (const h of hits) {
+            if (h.point.y < groundBaseY - 0.2 * unitScale) continue;
+            const d = Math.abs(h.point.y - expectedY);
+            if (d < minDiff) {
+              minDiff = d;
+              closest = h;
+            }
+          }
+          if (closest.point.y >= groundBaseY - 0.2 * unitScale) {
+            return {
+              x: pt.x,
+              y: closest.point.y + surfaceOffset,
+              z: pt.z,
+            };
+          }
+        } else {
+          const valid = hits.find((h) => h.point.y >= groundBaseY - 0.2 * unitScale);
+          if (valid) {
+            return {
+              x: pt.x,
+              y: valid.point.y + surfaceOffset,
+              z: pt.z,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // --- Stage 3: Box3 Building / Terrain Height Fallback ---
+  if (targetBox) {
+    const clampedX = Math.max(targetBox.min.x, Math.min(targetBox.max.x, desiredX));
+    const clampedZ = Math.max(targetBox.min.z, Math.min(targetBox.max.z, desiredZ));
+    if (anchorMode === "ground" || targetCadPrefix === "CAD 1102") {
+      const clampedGround = sampleSurfaceY(clampedX, clampedZ, cleanGroundTargets, groundBaseY);
+      return { x: clampedX, y: clampedGround + surfaceOffset, z: clampedZ };
+    }
+    if (anchorMode === "interior_exact") {
+      const clampedY = Math.max(
+        Math.max(groundY, targetBox.min.y),
+        Math.min(targetBox.max.y, expectedY),
+      );
+      return { x: clampedX, y: clampedY + surfaceOffset, z: clampedZ };
+    }
+    return { x: clampedX, y: targetBox.max.y + surfaceOffset, z: clampedZ };
+  }
+
+  return {
+    x: desiredX,
+    y: groundY + surfaceOffset,
+    z: desiredZ,
+  };
+}
 
 /**
  * Samples the exact geometric Y coordinate on a target building or internal equipment mesh via Raycaster,
@@ -77,56 +392,24 @@ export function sampleBuildingAnchorY(
   mode: "ground" | "roof" | "interior_exact" = "roof",
   expectedElevationY?: number,
 ): number {
-  if (!targetMeshes || targetMeshes.length === 0) {
-    return expectedElevationY ?? fallbackY;
+  const cleanMeshes = filterSurfaceMeshes(targetMeshes);
+  if (cleanMeshes.length === 0) {
+    return fallbackY + 0.08 * unitScale;
   }
 
-  if (mode === "interior_exact" && expectedElevationY !== undefined) {
-    // Raycast from just above expected internal equipment level to seat directly onto the equipment surface
-    const rayTop = expectedElevationY + 8 * unitScale;
-    let bestInteriorY: number | null = null;
-    for (const [ox, oz] of ANCHOR_PROBE_OFFSETS) {
-      _downRayOrigin.set(x + ox, rayTop, z + oz);
-      _downRaycaster.set(_downRayOrigin, _downRayDir);
-      _downRaycaster.near = 0;
-      _downRaycaster.far = rayTop - fallbackY + 0.5;
-      const hits = _downRaycaster.intersectObjects(targetMeshes, false);
-      if (hits.length > 0) {
-        const hitY = hits[0]!.point.y;
-        if (
-          hitY >= fallbackY + 2 * unitScale &&
-          (bestInteriorY === null ||
-            Math.abs(hitY - expectedElevationY) < Math.abs(bestInteriorY - expectedElevationY))
-        ) {
-          bestInteriorY = hitY;
-        }
-      }
-    }
-    return bestInteriorY !== null ? bestInteriorY - 0.5 * unitScale : expectedElevationY;
-  }
-
-  // Roof / top-surface mode: find highest real geometry triangle hit on the target structure
-  let highestHitY: number | null = null;
-  for (const [ox, oz] of ANCHOR_PROBE_OFFSETS) {
-    _downRayOrigin.set(x + ox, 3.0, z + oz);
-    _downRaycaster.set(_downRayOrigin, _downRayDir);
-    _downRaycaster.near = 0;
-    _downRaycaster.far = 3.5;
-    const hits = _downRaycaster.intersectObjects(targetMeshes, false);
-    if (hits.length > 0) {
-      const y = hits[0]!.point.y;
-      if (highestHitY === null || y > highestHitY) {
-        highestHitY = y;
-      }
-    }
-  }
-
-  if (highestHitY !== null) {
-    // Seat slightly (0.45m) into roof surface so flames sit firmly on geometry without any visible gap
-    return Math.max(fallbackY, highestHitY - 0.45 * unitScale);
-  }
-
-  return expectedElevationY ?? fallbackY;
+  const resolved = resolveHotspotSurfacePosition({
+    desiredX: x,
+    desiredZ: z,
+    elevationMeters:
+      expectedElevationY !== undefined ? (expectedElevationY - fallbackY) / unitScale : 0,
+    anchorMode: mode,
+    targetMeshes: cleanMeshes,
+    allSiteMeshes: cleanMeshes,
+    groundTargets: cleanMeshes,
+    groundBaseY: fallbackY,
+    unitScale,
+  });
+  return resolved.y;
 }
 
 const COLLISION_ANGLES_RAD = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];

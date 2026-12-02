@@ -177,7 +177,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         {
           id: "plume-th1-tg",
           label: "Турбоагрегат ТГ-1 (Машзал 1)",
-          position: { x: 0.02, y: g, z: -0.35 },
+          position: { x: th1.x + 0.015, y: g, z: th1.z + 0.007 },
           elevationMeters: 18,
           targetCadPrefix: "CAD 080",
           anchorMode: "interior_exact",
@@ -355,7 +355,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         {
           id: "acute-sw1",
           label: "Галерея КРУ Блока 1",
-          position: { x: 0.623, y: g, z: 0.01 },
+          position: { x: a.switchgear1.x, y: g, z: a.switchgear1.z },
           elevationMeters: 9.5,
           targetCadPrefix: "CAD 503",
           anchorMode: "roof",
@@ -421,7 +421,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         {
           id: "chronic-aux1",
           label: "Спецкорпус Блока 1",
-          position: { x: 0.027, y: g, z: 0.977 },
+          position: { x: a.auxBuilding1.x, y: g, z: a.auxBuilding1.z },
           elevationMeters: 12,
           targetCadPrefix: "CAD 183",
           anchorMode: "roof",
@@ -456,7 +456,7 @@ export function getScenarioDefinitions(analysis: SiteMetricsAnalysis): SiteScena
         {
           id: "rad-chronic-aux1",
           label: "Спецкорпус 1",
-          position: { x: 0.027, y: g, z: 0.977 },
+          position: { x: a.auxBuilding1.x, y: g, z: a.auxBuilding1.z },
           baseRateAt10mMicroSvH: 38,
           linkedHotspotId: "chronic-aux1",
         },

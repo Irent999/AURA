@@ -1304,6 +1304,7 @@ export function createFireSmokeRig(
   const s = unitScale;
   const r = Math.max(2.5, radiusMeters) * s;
   const group = new THREE.Group();
+  group.name = "AURA_FIRE_RIG";
   const flameTex = getFlameParticleTexture();
   const smokeTex = getSmokeParticleTexture();
 

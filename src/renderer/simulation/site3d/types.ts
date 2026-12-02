@@ -194,5 +194,6 @@ export interface RaycastTargets {
   groundTargets: THREE.Object3D[];
   wallTargets: THREE.Object3D[];
   walkableSurfaceTargets: THREE.Object3D[];
+  allSiteMeshes: THREE.Object3D[];
   buildingMeshes: Record<string, THREE.Object3D[]>;
 }
