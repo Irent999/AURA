@@ -258,12 +258,8 @@ export function SiteAssemblyModal({
       setControlMode("first_person");
     }
     setFoamSprayManual(false);
-    if (hud?.hoseAvailable) {
-      setHeldTool("hose");
-      setWaterSprayManual((v) => !v);
-    } else {
-      setVrNotice("Подойдите сзади к АЦ-40 или нажмите E у машины для подключения рукава");
-    }
+    setHeldTool("hose");
+    setWaterSprayManual((v) => !v);
   };
 
   const handleToggleFoamSpray = () => {
@@ -305,11 +301,12 @@ export function SiteAssemblyModal({
       : controlMode === "first_person"
         ? (hud?.contextActionLabel ??
           (mchsActive && hud?.hoseConnected
-            ? `Рукав ${hud.hoseLengthMeters}/95 м · WASD — шаг · Space — прыжок · F — подача`
+            ? `Рукав ${hud.hoseLengthMeters}/350 м · E — использовать/автотушение · F — подача · WASD — шаг`
             : mchsActive
-              ? "WASD — шаг · Space — прыжок · E — АЦ-40/рукав · F — подача"
-              : "WASD — шаг · Мышь (удерживая ЛКМ) — обзор · Space — прыжок · Выберите зону для перехода"))
-        : null);
+              ? "E — использовать/автотушение · F — подача · WASD — шаг · Space — прыжок"
+              : "E — использовать/тушение у очага · WASD — шаг · ЛКМ — обзор 360° · Space — прыжок"))
+        : (hud?.contextActionLabel ??
+          "ЛКМ — обзор 360° · ПКМ — панорама · E — автотушение у очага / АЦ-40"));
 
   const waterActive = Boolean(waterSprayManual || hud?.truckHoseActive || hud?.hoseStreamActive);
   const foamActive = Boolean(foamSprayManual || hud?.handExtinguisherActive);
@@ -343,6 +340,8 @@ export function SiteAssemblyModal({
         onHeldToolChange={setHeldTool}
         onToggleSiren={handleToggleSiren}
         onActivateMchs={handleActivateMchs}
+        onWaterSprayChange={setWaterSprayManual}
+        onFoamSprayChange={setFoamSprayManual}
         onVrStatusNotice={setVrNotice}
         onAnalysisReady={handleAnalysisReady}
         onHudUpdate={setHud}
@@ -566,7 +565,7 @@ export function SiteAssemblyModal({
                     ? "bg-rose-500 text-white border-rose-300"
                     : "bg-slate-900 text-slate-200 border-slate-700 hover:border-rose-400/60"
                 }`}
-                title="Подача пены из огнетушителя (F)"
+                title="Подача пены из огнетушителя (E / F)"
               >
                 <Flame className="w-3.5 h-3.5" />
                 {foamActive ? "Пена: ВКЛ" : "Подача пены"}
@@ -580,7 +579,7 @@ export function SiteAssemblyModal({
                     ? "bg-sky-500 text-white border-sky-300"
                     : "bg-slate-900 text-slate-200 border-slate-700 hover:border-sky-400/60"
                 }`}
-                title="Подача воды из пожарного рукава (F)"
+                title="Подача воды из пожарного рукава (E / F)"
               >
                 <Droplets className="w-3.5 h-3.5" />
                 {waterActive ? "Вода: ВКЛ" : "Подача воды"}

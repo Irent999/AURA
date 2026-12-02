@@ -1744,18 +1744,25 @@ export function createWaterJetRig(
 
     const arr = (geo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
     const rangeUnits = rangeMeters * s;
-    const dropUnits = (variant === "foam" ? 0.8 : variant === "hose" ? 1.8 : 2.3) * s;
+    const elevScale = Math.max(0.15, 1 - Math.abs(direction.y) * 0.85);
+    const dropUnits =
+      (variant === "foam" ? 0.7 : variant === "hose" ? 1.45 : 1.85) *
+      Math.min(2.2, Math.max(0.8, rangeMeters / 45)) *
+      elevScale *
+      s;
+    const arcHeight = (variant === "foam" ? 0.55 : 1.25) * elevScale * s;
 
     for (let i = 0; i < COUNT; i++) {
       const t = (i / COUNT + ((elapsed * 4.2) % 1)) % 1;
       const dist = t * rangeUnits;
-      const arcLift =
-        Math.sin(t * Math.PI) * (variant === "foam" ? 0.65 : 1.65) * s - t * t * dropUnits;
-      const jitter = (Math.sin(i * 12.7 + elapsed * 25) * 0.22 + 0.04) * t * s;
+      const arcLift = Math.sin(t * Math.PI) * arcHeight - t * t * dropUnits;
+      const spread = (0.04 + t * 0.24) * s;
+      const jitterX = Math.sin(i * 12.7 + elapsed * 25) * spread;
+      const jitterZ = Math.cos(i * 9.3 + elapsed * 21) * spread;
 
-      arr[i * 3] = origin.x + direction.x * dist + jitter;
+      arr[i * 3] = origin.x + direction.x * dist + jitterX;
       arr[i * 3 + 1] = origin.y + direction.y * dist + arcLift;
-      arr[i * 3 + 2] = origin.z + direction.z * dist - jitter;
+      arr[i * 3 + 2] = origin.z + direction.z * dist + jitterZ;
     }
     geo.getAttribute("position").needsUpdate = true;
   };

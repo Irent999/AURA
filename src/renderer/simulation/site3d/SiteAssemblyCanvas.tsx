@@ -72,6 +72,8 @@ interface SiteAssemblyCanvasProps {
   onHeldToolChange: (tool: HeldToolId) => void;
   onToggleSiren: () => void;
   onActivateMchs?: () => void;
+  onWaterSprayChange?: (active: boolean) => void;
+  onFoamSprayChange?: (active: boolean) => void;
   onVrStatusNotice: (message: string | null) => void;
   onAnalysisReady: (analysis: SiteMetricsAnalysis, scenarios: SiteScenarioDefinition[]) => void;
   onHudUpdate: (snapshot: SimulationHudSnapshot) => void;
@@ -101,7 +103,33 @@ interface ActiveNpcEntity {
 }
 
 const TOOL_CYCLE: HeldToolId[] = ["dosimeter", "extinguisher", "hose"];
-const MAX_HOSE_LENGTH_METERS = 95;
+const MAX_HOSE_LENGTH_METERS = 350;
+const MAX_PITCH = Math.PI / 2 - 0.001;
+
+function probeWebGlSupport(): { supported: boolean; isSoftwareGl: boolean } {
+  if (typeof document === "undefined") {
+    return { supported: false, isSoftwareGl: true };
+  }
+  try {
+    const testCanvas = document.createElement("canvas");
+    const gl =
+      testCanvas.getContext("webgl2", { powerPreference: "high-performance" }) ??
+      testCanvas.getContext("webgl", { powerPreference: "high-performance" });
+    if (!gl) {
+      return { supported: false, isSoftwareGl: true };
+    }
+    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+    const param = debugExt ? debugExt.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpuName = String(gl.getParameter(param) ?? "");
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return {
+      supported: true,
+      isSoftwareGl: /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpuName),
+    };
+  } catch {
+    return { supported: false, isSoftwareGl: true };
+  }
+}
 
 export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   scenarioId,
@@ -124,6 +152,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   onHeldToolChange,
   onToggleSiren,
   onActivateMchs,
+  onWaterSprayChange,
+  onFoamSprayChange,
   onVrStatusNotice,
   onAnalysisReady,
   onHudUpdate,
@@ -162,6 +192,10 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   onToggleSirenRef.current = onToggleSiren;
   const onActivateMchsRef = useRef(onActivateMchs);
   onActivateMchsRef.current = onActivateMchs;
+  const onWaterSprayChangeRef = useRef(onWaterSprayChange);
+  onWaterSprayChangeRef.current = onWaterSprayChange;
+  const onFoamSprayChangeRef = useRef(onFoamSprayChange);
+  onFoamSprayChangeRef.current = onFoamSprayChange;
   const onVrStatusNoticeRef = useRef(onVrStatusNotice);
   onVrStatusNoticeRef.current = onVrStatusNotice;
   const onHudUpdateRef = useRef(onHudUpdate);
@@ -215,21 +249,37 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     if (!container) return;
 
     let disposed = false;
+    let contextLost = false;
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 240);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: "high-performance",
-    });
+    const glProbe = probeWebGlSupport();
+    if (!glProbe.supported) {
+      onLoadErrorRef.current(
+        "WebGL2/WebGL не поддерживается или отключён в браузере. Включите аппаратное ускорение GPU.",
+      );
+      return;
+    }
+    const isSoftwareGl = glProbe.isSoftwareGl;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: "high-performance",
+        alpha: false,
+        stencil: false,
+      });
+    } catch (err) {
+      onLoadErrorRef.current(
+        err instanceof Error
+          ? `Ошибка инициализации WebGLRenderer: ${err.message}`
+          : "Не удалось создать WebGLRenderer",
+      );
+      return;
+    }
 
     const glCtx = renderer.getContext();
-    const debugExt = glCtx.getExtension("WEBGL_debug_renderer_info");
-    const rendererStr = debugExt
-      ? String(glCtx.getParameter(debugExt.UNMASKED_RENDERER_WEBGL))
-      : "";
-    const isSoftwareGl = /swiftshader|llvmpipe|softpipe/i.test(rendererStr);
-
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -246,20 +296,31 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     scene.background = new THREE.Color(0x0c1422);
     scene.fog = new THREE.FogExp2(0x0c1422, 0.036);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    const rebuildEnvironmentMap = () => {
+      try {
+        envTarget?.dispose();
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const roomEnv = new RoomEnvironment();
+        envTarget = pmrem.fromScene(roomEnv, 0.04);
+        scene.environment = envTarget.texture;
+        roomEnv.dispose();
+        pmrem.dispose();
+      } catch {
+        // Ignore environment rebuild errors during transient context loss
+      }
+    };
+    rebuildEnvironmentMap();
 
     // Camera Rig allows clean WebXR HMD movement without fighting desktop Orbit/FPS controls
     const cameraRig = new THREE.Group();
     cameraRig.name = "AURA_CameraRig";
+    cameraRig.rotation.order = "YXZ";
     scene.add(cameraRig);
 
     // Critical near/far range for unitScale = 0.01 (0.0008 = 8cm prevents near-clipping on held tools)
     const camera = new THREE.PerspectiveCamera(54, width / height, 0.0008, 250);
+    camera.rotation.order = "YXZ";
     camera.position.set(2.8, 1.15, 2.75);
     cameraRig.add(camera);
 
@@ -272,7 +333,11 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     controls.dampingFactor = 0.08;
     controls.minDistance = 0.03;
     controls.maxDistance = 16;
-    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.minPolarAngle = 0.001;
+    controls.maxPolarAngle = Math.PI - 0.001;
+    controls.minAzimuthAngle = -Infinity;
+    controls.maxAzimuthAngle = Infinity;
+    controls.screenSpacePanning = true;
     controls.target.set(0.88, 0.16, -0.35);
 
     // Lighting rig
@@ -300,11 +365,17 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     scenarioGroup.name = "AURA_Scenario_Entities";
     scene.add(scenarioGroup);
 
-    // --- WebXR VR Controllers & Support Detection ---
+    // --- WebXR VR Controllers & Support Detection (HTC Vive / SteamVR / OpenXR) ---
     const vrSecureContext = typeof window !== "undefined" ? window.isSecureContext : false;
     let vrSupported = false;
     let activeXrSession: XRSession | null = null;
-    let vrTriggerPressed = false;
+    let xrSessionVisible = true;
+    let ctrl0Hand: XRHandedness = "right";
+    let ctrl1Hand: XRHandedness = "left";
+    let ctrl0Select = false;
+    let ctrl1Select = false;
+    let ctrl0Squeeze = false;
+    let ctrl1Squeeze = false;
     let prevVrBtnA = false;
     let prevVrLeftTrigger = false;
     let prevVrBtnB = false;
@@ -327,39 +398,85 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       rightVrCtrl.add(vrHandTools.rightGroup);
     };
 
-    const onCtrl0Connected = (e: { data?: XRInputSource }) => {
-      if (e.data?.handedness === "left") {
-        leftVrCtrl = controller0;
-        rightVrCtrl = controller1;
+    const syncControllerRoles = (idx: 0 | 1, handedness?: XRHandedness) => {
+      if (!handedness || handedness === "none") return;
+      if (idx === 0) {
+        ctrl0Hand = handedness;
+        if (handedness === "left") {
+          ctrl1Hand = "right";
+          leftVrCtrl = controller0;
+          rightVrCtrl = controller1;
+        } else {
+          ctrl1Hand = "left";
+          rightVrCtrl = controller0;
+          leftVrCtrl = controller1;
+        }
       } else {
-        rightVrCtrl = controller0;
-        leftVrCtrl = controller1;
+        ctrl1Hand = handedness;
+        if (handedness === "right") {
+          ctrl0Hand = "left";
+          rightVrCtrl = controller1;
+          leftVrCtrl = controller0;
+        } else {
+          ctrl0Hand = "right";
+          leftVrCtrl = controller1;
+          rightVrCtrl = controller0;
+        }
       }
       assignVrHands();
+    };
+
+    const onCtrl0Connected = (e: { data?: XRInputSource }) => {
+      syncControllerRoles(0, e.data?.handedness);
     };
     const onCtrl1Connected = (e: { data?: XRInputSource }) => {
-      if (e.data?.handedness === "right") {
-        rightVrCtrl = controller1;
-        leftVrCtrl = controller0;
-      } else {
-        leftVrCtrl = controller1;
-        rightVrCtrl = controller0;
-      }
-      assignVrHands();
+      syncControllerRoles(1, e.data?.handedness);
     };
-    const onSelectStart = () => {
-      vrTriggerPressed = true;
+    const onCtrl0Disconnected = () => {
+      ctrl0Select = false;
+      ctrl0Squeeze = false;
     };
-    const onSelectEnd = () => {
-      vrTriggerPressed = false;
+    const onCtrl1Disconnected = () => {
+      ctrl1Select = false;
+      ctrl1Squeeze = false;
+    };
+    const onCtrl0SelectStart = () => {
+      ctrl0Select = true;
+    };
+    const onCtrl0SelectEnd = () => {
+      ctrl0Select = false;
+    };
+    const onCtrl1SelectStart = () => {
+      ctrl1Select = true;
+    };
+    const onCtrl1SelectEnd = () => {
+      ctrl1Select = false;
+    };
+    const onCtrl0SqueezeStart = () => {
+      ctrl0Squeeze = true;
+    };
+    const onCtrl0SqueezeEnd = () => {
+      ctrl0Squeeze = false;
+    };
+    const onCtrl1SqueezeStart = () => {
+      ctrl1Squeeze = true;
+    };
+    const onCtrl1SqueezeEnd = () => {
+      ctrl1Squeeze = false;
     };
 
     controller0.addEventListener("connected", onCtrl0Connected);
     controller1.addEventListener("connected", onCtrl1Connected);
-    controller0.addEventListener("selectstart", onSelectStart);
-    controller0.addEventListener("selectend", onSelectEnd);
-    controller1.addEventListener("selectstart", onSelectStart);
-    controller1.addEventListener("selectend", onSelectEnd);
+    controller0.addEventListener("disconnected", onCtrl0Disconnected);
+    controller1.addEventListener("disconnected", onCtrl1Disconnected);
+    controller0.addEventListener("selectstart", onCtrl0SelectStart);
+    controller0.addEventListener("selectend", onCtrl0SelectEnd);
+    controller1.addEventListener("selectstart", onCtrl1SelectStart);
+    controller1.addEventListener("selectend", onCtrl1SelectEnd);
+    controller0.addEventListener("squeezestart", onCtrl0SqueezeStart);
+    controller0.addEventListener("squeezeend", onCtrl0SqueezeEnd);
+    controller1.addEventListener("squeezestart", onCtrl1SqueezeStart);
+    controller1.addEventListener("squeezeend", onCtrl1SqueezeEnd);
 
     if (typeof navigator !== "undefined" && "xr" in navigator && navigator.xr) {
       navigator.xr
@@ -412,6 +529,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     let accumulatedMicroSv = 0;
     let walkAnimPhase = 0;
     let hoseUnlockedFromTruck = false;
+    let eAutoTargetFireId: string | null = null;
     let latestDoseMicroSvH = 0.14;
     let latestZoneClass = "normal";
 
@@ -427,14 +545,112 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     const _desired = new THREE.Vector3();
     const _jetOrigin = new THREE.Vector3();
     const _jetDir = new THREE.Vector3();
+    const _aimOrigin = new THREE.Vector3();
+    const _aimDir = new THREE.Vector3();
     const _camOffset = new THREE.Vector3();
     const _lookAtPt = new THREE.Vector3();
+    const _fireTargetCenter = new THREE.Vector3();
     const _fireTargetDir = new THREE.Vector3();
+    const _segEnd = new THREE.Vector3();
+    const _segVec = new THREE.Vector3();
+    const _toFire = new THREE.Vector3();
+    const _closestPt = new THREE.Vector3();
+    const _arcSample = new THREE.Vector3();
     const _hoseStartWorld = new THREE.Vector3();
     const _hoseEndWorld = new THREE.Vector3();
     const _vrForward = new THREE.Vector3();
     const _vrRight = new THREE.Vector3();
     const _vrUp = new THREE.Vector3(0, 1, 0);
+
+    const getFireCenter = (
+      fire: ActiveFireEntity,
+      s: number,
+      out: THREE.Vector3,
+    ): THREE.Vector3 => {
+      return out.set(
+        fire.pos.x,
+        fire.pos.y + Math.min(3.5, fire.radiusMeters * 0.35) * s,
+        fire.pos.z,
+      );
+    };
+
+    const distSqPointToSegment = (p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3): number => {
+      _segVec.subVectors(b, a);
+      const lenSq = _segVec.lengthSq();
+      if (lenSq < 1e-10) return p.distanceToSquared(a);
+      _toFire.subVectors(p, a);
+      const t = Math.max(0, Math.min(1, _toFire.dot(_segVec) / lenSq));
+      _closestPt.copy(a).addScaledVector(_segVec, t);
+      return p.distanceToSquared(_closestPt);
+    };
+
+    const findNearestActiveFireHoriz = (
+      refPos: THREE.Vector3,
+      maxHorizMeters: number = 95,
+    ): ActiveFireEntity | null => {
+      if (!siteAnalysis) return null;
+      const s = siteAnalysis.unitScale;
+      let best: ActiveFireEntity | null = null;
+      let bestHorizM = Infinity;
+      for (const f of activeFires) {
+        if (f.intensity <= 0.02) continue;
+        const horizM = Math.hypot(refPos.x - f.pos.x, refPos.z - f.pos.z) / s;
+        if (horizM <= maxHorizMeters && horizM < bestHorizM) {
+          bestHorizM = horizM;
+          best = f;
+        }
+      }
+      return best;
+    };
+
+    const findBestAimedFire = (
+      origin: THREE.Vector3,
+      aimDir: THREE.Vector3,
+      preferredFireId: string | null,
+      s: number,
+    ): ActiveFireEntity | null => {
+      if (preferredFireId) {
+        const locked = activeFires.find((f) => f.id === preferredFireId && f.intensity > 0.02);
+        if (locked) return locked;
+      }
+      let best: ActiveFireEntity | null = null;
+      let bestScore = Infinity;
+      for (const f of activeFires) {
+        if (f.intensity <= 0.02) continue;
+        getFireCenter(f, s, _fireTargetCenter);
+        _toFire.subVectors(_fireTargetCenter, origin);
+        const distUnits = _toFire.length();
+        if (distUnits < 1e-5) return f;
+        _toFire.divideScalar(distUnits);
+        const cosAngle = _toFire.dot(aimDir);
+        if (cosAngle < 0.86) continue;
+        // Perpendicular distance in meters from the aim ray to the fire center
+        const perpM = (Math.sqrt(Math.max(0, 1 - cosAngle * cosAngle)) * distUnits) / s;
+        const captureRadiusM = Math.max(f.radiusMeters * 2.2, 16);
+        if (perpM <= captureRadiusM || cosAngle >= 0.96) {
+          const score = perpM - cosAngle * 4;
+          if (score < bestScore) {
+            bestScore = score;
+            best = f;
+          }
+        }
+      }
+      return best;
+    };
+
+    const aimFirstPersonAtFire = (fire: ActiveFireEntity, s: number) => {
+      getFireCenter(fire, s, _fireTargetCenter);
+      const eyeY = playerPos.y + 1.65 * s;
+      const dx = _fireTargetCenter.x - playerPos.x;
+      const dy = _fireTargetCenter.y - eyeY;
+      const dz = _fireTargetCenter.z - playerPos.z;
+      const horiz = Math.hypot(dx, dz);
+      playerYaw = Math.atan2(-dx, -dz);
+      playerPitch = Math.max(
+        -MAX_PITCH,
+        Math.min(MAX_PITCH, Math.atan2(dy, Math.max(1e-5, horiz))),
+      );
+    };
 
     const setClippingPlanes = (planes: THREE.Plane[]) => {
       for (let i = 0; i < clippableMaterials.length; i++) {
@@ -462,6 +678,9 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         playerYaw = truckYaw + Math.PI;
         playerPitch = -0.06;
         hoseUnlockedFromTruck = true;
+        eAutoTargetFireId = null;
+        onWaterSprayChangeRef.current?.(false);
+        onFoamSprayChangeRef.current?.(false);
         onActivateMchsRef.current?.();
         onControlModeChangeRef.current("first_person");
         return;
@@ -477,22 +696,81 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       const cabX = truckPos.x + Math.sin(truckYaw) * 2.5 * s;
       const cabZ = truckPos.z + Math.cos(truckYaw) * 2.5 * s;
       const distToCabM = Math.hypot(playerPos.x - cabX, playerPos.z - cabZ) / s;
+      const nearFire = findNearestActiveFireHoriz(playerPos, 95);
 
-      // Near rear pump reel in walking mode: connect or toggle fire hose directly via [E]
-      if (mode === "first_person" && distToRearM <= 4.2 && distToRearM <= distToCabM + 0.6) {
+      // 1. Near rear pump reel: connect hose (and start auto-extinguishing if fire nearby)
+      if (mode === "first_person" && distToRearM <= 4.5 && distToRearM <= distToCabM + 0.8) {
         hoseUnlockedFromTruck = true;
         onActivateMchsRef.current?.();
         if (heldToolRef.current !== "hose") {
           onHeldToolChangeRef.current("hose");
+          if (nearFire) {
+            eAutoTargetFireId = nearFire.id;
+            aimFirstPersonAtFire(nearFire, s);
+            onFoamSprayChangeRef.current?.(false);
+            onWaterSprayChangeRef.current?.(true);
+          }
+        } else if (nearFire && !waterSprayManualRef.current) {
+          eAutoTargetFireId = nearFire.id;
+          aimFirstPersonAtFire(nearFire, s);
+          onFoamSprayChangeRef.current?.(false);
+          onWaterSprayChangeRef.current?.(true);
         } else {
+          eAutoTargetFireId = null;
+          onWaterSprayChangeRef.current?.(false);
           onHeldToolChangeRef.current("dosimeter");
         }
         return;
       }
 
-      if (distToTruckM <= 8.0 || mode === "orbit") {
+      // 2. Near AC-40 cab: board fire truck
+      if (distToCabM <= 6.5 && distToTruckM <= 8.5) {
+        eAutoTargetFireId = null;
+        onWaterSprayChangeRef.current?.(false);
+        onFoamSprayChangeRef.current?.(false);
         onActivateMchsRef.current?.();
         onControlModeChangeRef.current("fire_truck");
+        return;
+      }
+
+      // 3. Near any burning building/object: auto-aim nozzle at active fire & extinguish
+      if (nearFire) {
+        if (eAutoTargetFireId || waterSprayManualRef.current || foamSprayManualRef.current) {
+          eAutoTargetFireId = null;
+          onWaterSprayChangeRef.current?.(false);
+          onFoamSprayChangeRef.current?.(false);
+          return;
+        }
+        onActivateMchsRef.current?.();
+        hoseUnlockedFromTruck = true;
+        eAutoTargetFireId = nearFire.id;
+        aimFirstPersonAtFire(nearFire, s);
+        if (mode === "orbit") {
+          onControlModeChangeRef.current("first_person");
+        }
+        if (heldToolRef.current === "extinguisher") {
+          onWaterSprayChangeRef.current?.(false);
+          onFoamSprayChangeRef.current?.(true);
+        } else {
+          onHeldToolChangeRef.current("hose");
+          onFoamSprayChangeRef.current?.(false);
+          onWaterSprayChangeRef.current?.(true);
+        }
+        return;
+      }
+
+      // 4. General tool interact/spray toggle anywhere else on site
+      if (heldToolRef.current === "extinguisher") {
+        onFoamSprayChangeRef.current?.(!foamSprayManualRef.current);
+      } else if (heldToolRef.current === "hose") {
+        hoseUnlockedFromTruck = true;
+        onWaterSprayChangeRef.current?.(!waterSprayManualRef.current);
+      } else {
+        onActivateMchsRef.current?.();
+        hoseUnlockedFromTruck = true;
+        onHeldToolChangeRef.current("hose");
+        onFoamSprayChangeRef.current?.(false);
+        onWaterSprayChangeRef.current?.(true);
       }
     };
 
@@ -506,10 +784,13 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       ) {
         return;
       }
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
       keys.add(e.code);
 
       if (!e.repeat) {
-        if (e.code === "KeyE") {
+        if (e.code === "KeyE" || e.key.toLowerCase() === "e") {
           handleContextActionE();
         } else if (e.code === "KeyH") {
           onToggleSirenRef.current();
@@ -521,16 +802,19 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             playerGrounded = false;
           }
         } else if (e.code === "Digit1") {
+          eAutoTargetFireId = null;
           onHeldToolChangeRef.current("dosimeter");
           if (controlModeRef.current === "orbit") {
             onControlModeChangeRef.current("first_person");
           }
         } else if (e.code === "Digit2") {
+          eAutoTargetFireId = null;
           onHeldToolChangeRef.current("extinguisher");
           if (controlModeRef.current === "orbit") {
             onControlModeChangeRef.current("first_person");
           }
         } else if (e.code === "Digit3") {
+          eAutoTargetFireId = null;
           onHeldToolChangeRef.current("hose");
           if (controlModeRef.current === "orbit") {
             onControlModeChangeRef.current("first_person");
@@ -561,8 +845,12 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       const dy = e.clientY - lastPointerY;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
+      // Manual drag breaks auto-aim lock cleanly
+      if (Math.abs(dx) + Math.abs(dy) > 2) {
+        eAutoTargetFireId = null;
+      }
       playerYaw -= dx * 0.0045;
-      playerPitch = Math.max(-0.85, Math.min(0.65, playerPitch - dy * 0.0035));
+      playerPitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, playerPitch - dy * 0.0045));
     };
     const onPointerUp = () => {
       dragTurning = false;
@@ -572,6 +860,48 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     domEl.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+
+    const onWebglContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      dragTurning = false;
+      ctrl0Select = false;
+      ctrl1Select = false;
+      ctrl0Squeeze = false;
+      ctrl1Squeeze = false;
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(rafId);
+      if (softwareTimer !== null) {
+        window.clearTimeout(softwareTimer);
+        softwareTimer = null;
+      }
+      onVrStatusNoticeRef.current("Контекст WebGL потерян — восстановление GPU…");
+    };
+
+    const onWebglContextRestored = () => {
+      contextLost = false;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.localClippingEnabled = true;
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType("local-floor");
+      rebuildEnvironmentMap();
+      handleResize();
+      lastTime = performance.now();
+      if (isSoftwareGl) {
+        rafId = requestAnimationFrame(scheduleSoftwareTick);
+      } else {
+        renderer.setAnimationLoop(animateTick);
+      }
+      onVrStatusNoticeRef.current("Контекст WebGL восстановлен");
+    };
+
+    domEl.addEventListener("webglcontextlost", onWebglContextLost);
+    domEl.addEventListener("webglcontextrestored", onWebglContextRestored);
 
     const clearScenarioEntities = () => {
       for (const f of activeFires) {
@@ -697,13 +1027,9 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
       if (controlModeRef.current === "first_person" && activeSceneMode === "genplan") {
         const eyeY = playerPos.y + 1.65 * s;
+        camera.rotation.order = "YXZ";
         camera.position.set(playerPos.x, eyeY, playerPos.z);
-        _lookAtPt.set(
-          playerPos.x - Math.sin(playerYaw) * Math.cos(playerPitch) * 10 * s,
-          eyeY + Math.sin(playerPitch) * 10 * s,
-          playerPos.z - Math.cos(playerYaw) * Math.cos(playerPitch) * 10 * s,
-        );
-        camera.lookAt(_lookAtPt);
+        camera.rotation.set(playerPitch, playerYaw, 0);
       } else {
         camera.position.set(preset.position.x, preset.position.y, preset.position.z);
         controls.target.set(preset.target.x, preset.target.y, preset.target.z);
@@ -721,6 +1047,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       const g = siteAnalysis.groundBaseY;
       accumulatedMicroSv = 0;
       hoseUnlockedFromTruck = false;
+      eAutoTargetFireId = null;
       playerVelY = 0;
       playerGrounded = true;
 
@@ -901,10 +1228,41 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     rebuildScenarioRef.current = spawnScenario;
     jumpZoneRef.current = applyZoneCamera;
 
-    // --- VR Session Toggle Handler ---
+    // --- VR Session Toggle Handler (HTC Vive / SteamVR / OpenXR) ---
+    const onXrVisibilityChange = (event: Event) => {
+      const sess = event.target as XRSession;
+      xrSessionVisible = sess.visibilityState === "visible";
+      if (!xrSessionVisible) {
+        ctrl0Select = false;
+        ctrl1Select = false;
+        ctrl0Squeeze = false;
+        ctrl1Squeeze = false;
+      }
+    };
+
+    const onXrInputSourcesChange = () => {
+      if (!activeXrSession) return;
+      ctrl0Select = false;
+      ctrl1Select = false;
+      ctrl0Squeeze = false;
+      ctrl1Squeeze = false;
+      const sources = activeXrSession.inputSources;
+      for (let i = 0; i < sources.length && i < 2; i++) {
+        syncControllerRoles(i as 0 | 1, sources[i]?.handedness);
+      }
+    };
+
     const onXrSessionEnd = () => {
+      if (activeXrSession) {
+        activeXrSession.removeEventListener("visibilitychange", onXrVisibilityChange);
+        activeXrSession.removeEventListener("inputsourceschange", onXrInputSourcesChange);
+      }
       activeXrSession = null;
-      vrTriggerPressed = false;
+      xrSessionVisible = true;
+      ctrl0Select = false;
+      ctrl1Select = false;
+      ctrl0Squeeze = false;
+      ctrl1Squeeze = false;
       prevVrBtnA = false;
       prevVrLeftTrigger = false;
       prevVrBtnB = false;
@@ -915,7 +1273,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       cameraRig.rotation.set(0, 0, 0);
       applyZoneCamera(activeZoneRef.current, false);
       onVrStatusNoticeRef.current(null);
-      if (isSoftwareGl) {
+      if (!contextLost && isSoftwareGl) {
         renderer.setAnimationLoop(null);
         scheduleSoftwareTick();
       }
@@ -928,6 +1286,11 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         } catch {
           // Ignore close errors
         }
+        return;
+      }
+
+      if (contextLost) {
+        onVrStatusNoticeRef.current("Ожидание восстановления WebGL-контекста перед запуском VR");
         return;
       }
 
@@ -946,14 +1309,25 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         vrSupported = supported;
         if (!supported) {
           onVrStatusNoticeRef.current(
-            "VR-шлем не обнаружен (проверьте OpenXR / SteamVR / Quest Link)",
+            "VR-шлем не обнаружен (запустите SteamVR / OpenXR и подключите HTC Vive)",
           );
           return;
         }
+
+        const makeXr = (
+          glCtx as WebGL2RenderingContext & { makeXRCompatible?: () => Promise<void> }
+        ).makeXRCompatible;
+        if (typeof makeXr === "function") {
+          await makeXr.call(glCtx);
+        }
+
         const session = await navigator.xr.requestSession("immersive-vr", {
           optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
         });
         activeXrSession = session;
+        xrSessionVisible = session.visibilityState !== "hidden";
+        session.addEventListener("visibilitychange", onXrVisibilityChange);
+        session.addEventListener("inputsourceschange", onXrInputSourcesChange);
         session.addEventListener("end", onXrSessionEnd, { once: true });
 
         if (controlModeRef.current === "orbit") {
@@ -970,6 +1344,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         cancelAnimationFrame(rafId);
 
         const s = siteAnalysis?.unitScale ?? 0.01;
+        cameraRig.rotation.order = "YXZ";
         cameraRig.scale.setScalar(s);
         cameraRig.position.copy(playerPos);
         vrYawOffset = playerYaw - Math.PI;
@@ -982,8 +1357,9 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           renderer.xr.setReferenceSpaceType("local");
           await renderer.xr.setSession(session);
         }
+        onXrInputSourcesChange();
         renderer.setAnimationLoop(animateTick);
-        onVrStatusNoticeRef.current("VR-режим активен");
+        onVrStatusNoticeRef.current("VR-режим активен (SteamVR / OpenXR)");
       } catch (err) {
         cameraRig.scale.setScalar(1);
         activeXrSession = null;
@@ -992,7 +1368,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           onVrStatusNoticeRef.current("Доступ к VR запрещён политикой или разрешениями браузера");
         } else {
           onVrStatusNoticeRef.current(
-            "Не удалось запустить VR-сессию (проверьте OpenXR-рантайм и HTTPS)",
+            "Не удалось запустить VR-сессию (проверьте SteamVR / OpenXR-рантайм и HTTPS)",
           );
         }
       }
@@ -1061,7 +1437,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     let hudEmitAccum = 0;
 
     const animateTick = () => {
-      if (disposed) return;
+      if (disposed || contextLost) return;
       const now = performance.now();
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
@@ -1075,18 +1451,21 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         splitReactorViewRef.current && !isVrPresenting && activeSceneMode === "genplan";
       controls.enabled = mode === "orbit" && !isVrPresenting && !isSplitView;
 
-      // Poll VR Gamepads cleanly when inside headset
+      // Poll VR Gamepads & HTC Vive Wand controllers cleanly when inside headset
       let vrMoveForward = 0;
       let vrMoveStrafe = 0;
       let vrTurnAxis = 0;
       let vrGamepadTrigger = false;
-      let vrLeftTrigger = false;
-      let vrSqueeze = false;
+      let vrLeftTrigger =
+        (ctrl0Hand === "left" && ctrl0Select) || (ctrl1Hand === "left" && ctrl1Select);
+      const vrRightSelectEvent =
+        (ctrl0Hand !== "left" && ctrl0Select) || (ctrl1Hand !== "left" && ctrl1Select);
+      let vrSqueeze = ctrl0Squeeze || ctrl1Squeeze;
       let vrBtnA = false;
       let vrBtnB = false;
       let vrJumpPressed = false;
 
-      if (isVrPresenting && siteAnalysis) {
+      if (isVrPresenting && siteAnalysis && xrSessionVisible) {
         cameraRig.scale.setScalar(siteAnalysis.unitScale);
         const xrSession = renderer.xr.getSession();
         if (xrSession) {
@@ -1095,31 +1474,39 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             const gp = src.gamepad;
             if (!gp) continue;
             const isLeft = src.handedness === "left" || (src.handedness === "none" && idx === 1);
-            const axisX =
-              Math.abs(gp.axes[2] ?? 0) > 0.16
-                ? (gp.axes[2] ?? 0)
-                : Math.abs(gp.axes[0] ?? 0) > 0.16
-                  ? (gp.axes[0] ?? 0)
+            // Support both Oculus/Index thumbsticks (axes[2..3]) and HTC Vive Wand trackpads (axes[0..1])
+            const rawStickX = gp.axes[2];
+            const rawStickY = gp.axes[3];
+            const rawPadX = gp.axes[0] ?? 0;
+            const rawPadY = gp.axes[1] ?? 0;
+            const useThumbstick = rawStickX !== undefined && rawStickY !== undefined;
+            const primaryX =
+              useThumbstick && Math.abs(rawStickX) > 0.18
+                ? rawStickX
+                : Math.abs(rawPadX) > 0.2
+                  ? rawPadX
                   : 0;
-            const axisY =
-              Math.abs(gp.axes[3] ?? 0) > 0.16
-                ? -(gp.axes[3] ?? 0)
-                : Math.abs(gp.axes[1] ?? 0) > 0.16
-                  ? -(gp.axes[1] ?? 0)
+            const primaryY =
+              useThumbstick && Math.abs(rawStickY) > 0.18
+                ? -rawStickY
+                : Math.abs(rawPadY) > 0.2
+                  ? -rawPadY
                   : 0;
+            const viveTrackpadCenterClick =
+              Boolean(gp.buttons[2]?.pressed) && Math.hypot(rawPadX, rawPadY) < 0.4;
 
             if (isLeft) {
-              vrMoveStrafe = axisX;
-              vrMoveForward = axisY;
+              vrMoveStrafe = primaryX;
+              vrMoveForward = primaryY;
               if (gp.buttons[0]?.pressed) vrLeftTrigger = true;
               if (gp.buttons[1]?.pressed) vrSqueeze = true;
-              if (gp.buttons[4]?.pressed) vrJumpPressed = true;
-              if (gp.buttons[5]?.pressed) vrBtnB = true;
+              if (viveTrackpadCenterClick || gp.buttons[4]?.pressed) vrJumpPressed = true;
+              if (gp.buttons[3]?.pressed || gp.buttons[5]?.pressed) vrBtnB = true;
             } else {
-              vrTurnAxis = Math.abs(axisX) > 0.18 ? -axisX : 0;
+              vrTurnAxis = Math.abs(primaryX) > 0.2 ? -primaryX : 0;
               if (gp.buttons[0]?.pressed) vrGamepadTrigger = true;
               if (gp.buttons[1]?.pressed) vrSqueeze = true;
-              if (gp.buttons[3]?.pressed) vrJumpPressed = true;
+              if (viveTrackpadCenterClick || gp.buttons[3]?.pressed) vrJumpPressed = true;
               if (gp.buttons[4]?.pressed) vrBtnA = true;
               if (gp.buttons[5]?.pressed) vrBtnB = true;
             }
@@ -1149,7 +1536,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         prevVrGrip = vrSqueeze;
         prevVrJump = vrJumpPressed;
       }
-      const vrSprayTrigger = vrTriggerPressed || vrGamepadTrigger;
+      const vrSprayTrigger = xrSessionVisible && (vrRightSelectEvent || vrGamepadTrigger);
 
       if (siteAnalysis && activeSceneMode === "genplan") {
         const s = siteAnalysis.unitScale;
@@ -1173,24 +1560,35 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         const cabZ = truckPos.z + Math.cos(truckYaw) * 2.5 * s;
         const distToCabM = Math.hypot(playerPos.x - cabX, playerPos.z - cabZ) / s;
 
-        const nearTruck = distToTruckM <= 8.0;
-        const nearTruckRear = distToRearM <= 4.2;
+        const nearTruck = distToTruckM <= 8.5;
+        const nearTruckRear = distToRearM <= 4.5;
         const nearTruckCab = nearTruck && (!nearTruckRear || distToCabM < distToRearM);
         if (nearTruckRear) {
           hoseUnlockedFromTruck = true;
         }
         const hoseAvailable =
-          (hoseUnlockedFromTruck || nearTruckRear) && distToRearM <= MAX_HOSE_LENGTH_METERS;
+          (hoseUnlockedFromTruck || nearTruckRear || waterSprayManualRef.current) &&
+          distToRearM <= MAX_HOSE_LENGTH_METERS;
         const hoseConnected = hoseAvailable && currentTool === "hose";
+        const nearActiveFire = findNearestActiveFireHoriz(playerPos, 95);
 
         let contextActionLabel: string | null = null;
         if (mode === "fire_truck") {
-          contextActionLabel = "[E] Выйти к рукаву";
-        } else if (mode === "first_person" && nearTruckRear && distToRearM <= distToCabM + 0.6) {
+          contextActionLabel = "[E] Выйти к рукаву · Space/F — лафетный ствол";
+        } else if (mode === "first_person" && nearTruckRear && distToRearM <= distToCabM + 0.8) {
           contextActionLabel =
-            currentTool === "hose" ? "[E] Отсоединить рукав" : "[E] Подключить рукав АЦ-40";
-        } else if (nearTruck) {
+            currentTool === "hose"
+              ? nearActiveFire
+                ? `[E] Автотушение: ${nearActiveFire.label}`
+                : "[E] Отсоединить рукав"
+              : "[E] Подключить рукав АЦ-40";
+        } else if (nearTruckCab && distToCabM <= 6.5) {
           contextActionLabel = "[E] Сесть в АЦ-40";
+        } else if (nearActiveFire) {
+          contextActionLabel =
+            eAutoTargetFireId || waterSprayManualRef.current || foamSprayManualRef.current
+              ? `[E] Стоп тушения · ${nearActiveFire.label}`
+              : `[E] Автонаведение и тушение: ${nearActiveFire.label}`;
         }
 
         // Highlight rear hose coupling when nearby or connected
@@ -1200,6 +1598,31 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             : nearTruckRear
               ? 1.4
               : 0.35;
+        }
+
+        // Maintain E auto-aim lock onto target fire while auto-extinguishing
+        if (eAutoTargetFireId && (waterSprayManualRef.current || foamSprayManualRef.current)) {
+          const locked = activeFires.find((f) => f.id === eAutoTargetFireId && f.intensity > 0.02);
+          if (locked) {
+            if (mode === "first_person" && !isVrPresenting && !dragTurning) {
+              aimFirstPersonAtFire(locked, s);
+            }
+          } else {
+            const nextNearFire = findNearestActiveFireHoriz(playerPos, 45);
+            if (nextNearFire) {
+              eAutoTargetFireId = nextNearFire.id;
+              if (mode === "first_person" && !isVrPresenting) {
+                aimFirstPersonAtFire(nextNearFire, s);
+              }
+            } else {
+              eAutoTargetFireId = null;
+              onWaterSprayChangeRef.current?.(false);
+              onFoamSprayChangeRef.current?.(false);
+              onVrStatusNoticeRef.current("Очаг возгорания потушен");
+            }
+          }
+        } else if (!waterSprayManualRef.current && !foamSprayManualRef.current) {
+          eAutoTargetFireId = null;
         }
 
         // --- A. Player First-Person Walk, Jump Gravity & VR Control ---
@@ -1291,6 +1714,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           }
 
           if (isVrPresenting) {
+            cameraRig.rotation.order = "YXZ";
             cameraRig.position.copy(playerPos);
             cameraRig.rotation.set(0, vrYawOffset, 0);
             cameraRig.scale.setScalar(s);
@@ -1299,17 +1723,71 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             cameraRig.position.set(0, 0, 0);
             cameraRig.rotation.set(0, 0, 0);
             const eyeY = playerPos.y + 1.65 * s;
+            camera.rotation.order = "YXZ";
             camera.position.set(playerPos.x, eyeY, playerPos.z);
-            _lookAtPt.set(
-              playerPos.x - Math.sin(playerYaw) * Math.cos(playerPitch) * 10 * s,
-              eyeY + Math.sin(playerPitch) * 10 * s,
-              playerPos.z - Math.cos(playerYaw) * Math.cos(playerPitch) * 10 * s,
-            );
-            camera.lookAt(_lookAtPt);
+            camera.rotation.set(playerPitch, playerYaw, 0);
           }
         }
 
-        // --- B. Fire Truck Driving & Roof Water Monitor ---
+        // --- Helper: Real 3D Trajectory/Segment/Arc-to-Sphere Fire Hit Check ---
+        const applyJetExtinguishing = (
+          origin: THREE.Vector3,
+          jetDir: THREE.Vector3,
+          rangeMeters: number,
+          ratePerSec: number,
+          variant: "monitor" | "hose" | "foam",
+        ) => {
+          const rangeUnits = rangeMeters * s;
+          _segEnd.copy(origin).addScaledVector(jetDir, rangeUnits);
+          const elevScale = Math.max(0.15, 1 - Math.abs(jetDir.y) * 0.85);
+          const dropUnits =
+            (variant === "foam" ? 0.7 : variant === "hose" ? 1.45 : 1.85) *
+            Math.min(2.2, Math.max(0.8, rangeMeters / 45)) *
+            elevScale *
+            s;
+          const arcHeight = (variant === "foam" ? 0.55 : 1.25) * elevScale * s;
+
+          for (const f of activeFires) {
+            if (f.intensity <= 0.02) continue;
+            getFireCenter(f, s, _fireTargetCenter);
+            const hitRadiusUnits = Math.max(f.radiusMeters * 1.55, 10.5) * s;
+            const hitRadiusSq = hitRadiusUnits * hitRadiusUnits;
+
+            let hit = distSqPointToSegment(_fireTargetCenter, origin, _segEnd) <= hitRadiusSq;
+            if (!hit) {
+              hit = distSqPointToSegment(f.pos, origin, _segEnd) <= hitRadiusSq;
+            }
+            if (!hit) {
+              for (let k = 1; k <= 4; k++) {
+                const t = k * 0.25;
+                const d = t * rangeUnits;
+                const arcLift = Math.sin(t * Math.PI) * arcHeight - t * t * dropUnits;
+                _arcSample.set(
+                  origin.x + jetDir.x * d,
+                  origin.y + jetDir.y * d + arcLift,
+                  origin.z + jetDir.z * d,
+                );
+                if (
+                  _arcSample.distanceToSquared(_fireTargetCenter) <= hitRadiusSq ||
+                  _arcSample.distanceToSquared(f.pos) <= hitRadiusSq
+                ) {
+                  hit = true;
+                  break;
+                }
+              }
+            }
+
+            if (hit) {
+              f.intensity = Math.max(0, f.intensity - ratePerSec * dt);
+              if (f.intensity <= 0.02) {
+                f.intensity = 0;
+                hudEmitAccum = 1.0;
+              }
+            }
+          }
+        };
+
+        // --- B. Fire Truck Driving & Roof Water Monitor (Full 3D Range, No Height Limit) ---
         const truckHoseActive =
           (mode === "fire_truck" &&
             (keys.has("Space") || keys.has("KeyF") || (isVrPresenting && vrSprayTrigger))) ||
@@ -1357,6 +1835,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           playerPos.copy(truckPos);
 
           if (isVrPresenting) {
+            cameraRig.rotation.order = "YXZ";
             cameraRig.position.set(truckPos.x, truckPos.y + 1.15 * s, truckPos.z);
             cameraRig.rotation.set(0, truckYaw + Math.PI, 0);
             cameraRig.scale.setScalar(s);
@@ -1398,21 +1877,18 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             truckRig.beaconRedMat.emissiveIntensity = 0.3;
           }
 
-          // Roof water monitor reaches up to 85m (including elevated building/roof fires)
           let targetFire: ActiveFireEntity | null = null;
-          let minFireDistM = Infinity;
+          let minFireHorizM = Infinity;
           for (const f of activeFires) {
             if (f.intensity <= 0.02) continue;
             const horizM = Math.hypot(truckPos.x - f.pos.x, truckPos.z - f.pos.z) / s;
-            const vertM = Math.max(0, (f.pos.y - truckPos.y) / s);
-            const dM = horizM + Math.max(0, vertM - 10) * 0.35;
-            if (dM < minFireDistM) {
-              minFireDistM = dM;
+            if (horizM < minFireHorizM) {
+              minFireHorizM = horizM;
               targetFire = f;
             }
           }
 
-          if (targetFire && minFireDistM <= 85) {
+          if (targetFire) {
             const worldAngle = Math.atan2(
               targetFire.pos.x - truckPos.x,
               targetFire.pos.z - truckPos.z,
@@ -1425,55 +1901,34 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           truckRig.group.updateMatrixWorld(true);
           truckRig.nozzleTip.getWorldPosition(_jetOrigin);
 
-          if (targetFire && minFireDistM <= 85) {
-            _jetDir
-              .set(
-                targetFire.pos.x - _jetOrigin.x,
-                targetFire.pos.y + 1.5 * s - _jetOrigin.y,
-                targetFire.pos.z - _jetOrigin.z,
-              )
-              .normalize();
+          let monitorRangeM = 58;
+          if (targetFire) {
+            getFireCenter(targetFire, s, _fireTargetCenter);
+            const dist3dM = _jetOrigin.distanceTo(_fireTargetCenter) / s;
+            monitorRangeM = Math.max(52, dist3dM + 6);
+            _jetDir.subVectors(_fireTargetCenter, _jetOrigin).normalize();
           } else {
             const aimYaw = truckYaw + truckRig.monitorPivot.rotation.y;
             _jetDir.set(Math.sin(aimYaw), 0.12, Math.cos(aimYaw)).normalize();
           }
 
-          if (truckHoseActive && targetFire && minFireDistM <= 85) {
-            targetFire.intensity = Math.max(0, targetFire.intensity - 0.38 * dt);
+          if (truckHoseActive) {
+            applyJetExtinguishing(_jetOrigin, _jetDir, monitorRangeM, 0.56, "monitor");
           }
-          truckJet?.update(
-            truckHoseActive,
-            _jetOrigin,
-            _jetDir,
-            Math.min(82, Math.max(42, minFireDistM + 6)),
-            elapsed,
-          );
+          truckJet?.update(truckHoseActive, _jetOrigin, _jetDir, monitorRangeM, elapsed);
         }
 
-        // --- C. Player Handheld Tools (Synchronized with HUD Water/Foam Buttons + [F] + VR Trigger) ---
+        // --- C. Player Handheld Tools (Synchronized with [E] Auto-Extinguish + HUD Water/Foam + [F] + VR Trigger) ---
         const keyOrVrTrigger =
           (mode === "first_person" && keys.has("KeyF")) ||
           (isVrPresenting && mode !== "fire_truck" && vrSprayTrigger);
 
         const handExtActive =
-          foamSprayManualRef.current || (keyOrVrTrigger && currentTool === "extinguisher");
+          (foamSprayManualRef.current && mode !== "fire_truck") ||
+          (keyOrVrTrigger && currentTool === "extinguisher");
         const hoseStreamActive =
           (waterSprayManualRef.current && mode !== "fire_truck" && hoseAvailable) ||
           (keyOrVrTrigger && hoseConnected);
-
-        // Nearest fire to player (supports elevated turbine hall & reactor fires cleanly)
-        let pTarget: ActiveFireEntity | null = null;
-        let pDistM = Infinity;
-        for (const f of activeFires) {
-          if (f.intensity <= 0.02) continue;
-          const horizM = Math.hypot(playerPos.x - f.pos.x, playerPos.z - f.pos.z) / s;
-          const vertM = Math.max(0, (f.pos.y - playerPos.y) / s);
-          const effDist = horizM + Math.max(0, vertM - 8) * 0.35;
-          if (effDist < pDistM) {
-            pDistM = effDist;
-            pTarget = f;
-          }
-        }
 
         // Update 1st-person hands & VR hands
         if (firstPersonHands) {
@@ -1494,64 +1949,96 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           vrHandTools.update(currentTool, latestDoseMicroSvH, latestZoneClass);
         }
 
-        // Extinguisher foam stream
+        // Extinguisher foam stream (3D ray/arc hit check, zero height/range cutoff)
         if (playerFoamJet) {
+          let foamRangeM = 36;
           if (handExtActive) {
             if (isVrPresenting && vrHandTools) {
               vrHandTools.extinguisherTip.getWorldPosition(_jetOrigin);
-              rightVrCtrl.getWorldDirection(_jetDir).negate();
+              rightVrCtrl.getWorldDirection(_aimDir).negate();
+              _jetDir.copy(_aimDir);
             } else if (firstPersonHands && mode === "first_person") {
               camera.updateMatrixWorld(true);
               firstPersonHands.extinguisherTip.getWorldPosition(_jetOrigin);
-              camera.getWorldDirection(_jetDir);
+              camera.getWorldDirection(_aimDir);
+              _aimOrigin.copy(camera.position);
+              _jetDir.copy(_aimDir);
             } else {
-              _jetOrigin.set(playerPos.x, playerPos.y + 1.25 * s, playerPos.z);
-              _jetDir.set(-Math.sin(playerYaw), 0.12, -Math.cos(playerYaw)).normalize();
+              _jetOrigin.set(playerPos.x, playerPos.y + 1.35 * s, playerPos.z);
+              if (nearActiveFire) {
+                getFireCenter(nearActiveFire, s, _fireTargetCenter);
+                _aimDir.subVectors(_fireTargetCenter, _jetOrigin).normalize();
+              } else {
+                _aimDir.set(-Math.sin(playerYaw), 0.12, -Math.cos(playerYaw)).normalize();
+              }
+              _aimOrigin.copy(_jetOrigin);
+              _jetDir.copy(_aimDir);
             }
 
-            if (pTarget && pDistM <= 28) {
-              _fireTargetDir
-                .set(
-                  pTarget.pos.x - _jetOrigin.x,
-                  pTarget.pos.y + 1.0 * s - _jetOrigin.y,
-                  pTarget.pos.z - _jetOrigin.z,
-                )
-                .normalize();
-              _jetDir.lerp(_fireTargetDir, 0.76).normalize();
-              pTarget.intensity = Math.max(0, pTarget.intensity - 0.45 * dt);
+            const aimedFire = findBestAimedFire(
+              mode === "first_person" && !isVrPresenting ? _aimOrigin : _jetOrigin,
+              _aimDir,
+              eAutoTargetFireId,
+              s,
+            );
+            if (aimedFire) {
+              getFireCenter(aimedFire, s, _fireTargetCenter);
+              const dist3dM = _jetOrigin.distanceTo(_fireTargetCenter) / s;
+              foamRangeM = Math.max(36, dist3dM + 6);
+              _fireTargetDir.subVectors(_fireTargetCenter, _jetOrigin).normalize();
+              _jetDir.lerp(_fireTargetDir, 0.88).normalize();
+            } else {
+              foamRangeM = 42;
             }
+            applyJetExtinguishing(_jetOrigin, _jetDir, foamRangeM, 0.54, "foam");
           }
-          playerFoamJet.update(handExtActive, _jetOrigin, _jetDir, 26, elapsed);
+          playerFoamJet.update(handExtActive, _jetOrigin, _jetDir, foamRangeM, elapsed);
         }
 
-        // Rear-truck connected Fire Hose stream
+        // Rear-truck connected Fire Hose stream (3D ray/arc hit check, shoots cleanly up to roofs/stacks)
         if (playerHoseJet) {
+          let hoseRangeM = 85;
           if (hoseStreamActive) {
             if (isVrPresenting && vrHandTools) {
               vrHandTools.hoseTip.getWorldPosition(_jetOrigin);
-              rightVrCtrl.getWorldDirection(_jetDir).negate();
+              rightVrCtrl.getWorldDirection(_aimDir).negate();
+              _jetDir.copy(_aimDir);
             } else if (firstPersonHands && mode === "first_person") {
               camera.updateMatrixWorld(true);
               firstPersonHands.hoseTip.getWorldPosition(_jetOrigin);
-              camera.getWorldDirection(_jetDir);
+              camera.getWorldDirection(_aimDir);
+              _aimOrigin.copy(camera.position);
+              _jetDir.copy(_aimDir);
             } else {
-              _jetOrigin.set(playerPos.x, playerPos.y + 1.25 * s, playerPos.z);
-              _jetDir.set(-Math.sin(playerYaw), 0.16, -Math.cos(playerYaw)).normalize();
+              _jetOrigin.set(playerPos.x, playerPos.y + 1.35 * s, playerPos.z);
+              if (nearActiveFire) {
+                getFireCenter(nearActiveFire, s, _fireTargetCenter);
+                _aimDir.subVectors(_fireTargetCenter, _jetOrigin).normalize();
+              } else {
+                _aimDir.set(-Math.sin(playerYaw), 0.16, -Math.cos(playerYaw)).normalize();
+              }
+              _aimOrigin.copy(_jetOrigin);
+              _jetDir.copy(_aimDir);
             }
 
-            if (pTarget && pDistM <= 64) {
-              _fireTargetDir
-                .set(
-                  pTarget.pos.x - _jetOrigin.x,
-                  pTarget.pos.y + 1.4 * s - _jetOrigin.y,
-                  pTarget.pos.z - _jetOrigin.z,
-                )
-                .normalize();
-              _jetDir.lerp(_fireTargetDir, 0.82).normalize();
-              pTarget.intensity = Math.max(0, pTarget.intensity - 0.78 * dt);
+            const aimedFire = findBestAimedFire(
+              mode === "first_person" && !isVrPresenting ? _aimOrigin : _jetOrigin,
+              _aimDir,
+              eAutoTargetFireId,
+              s,
+            );
+            if (aimedFire) {
+              getFireCenter(aimedFire, s, _fireTargetCenter);
+              const dist3dM = _jetOrigin.distanceTo(_fireTargetCenter) / s;
+              hoseRangeM = Math.max(72, dist3dM + 8);
+              _fireTargetDir.subVectors(_fireTargetCenter, _jetOrigin).normalize();
+              _jetDir.lerp(_fireTargetDir, 0.92).normalize();
+            } else {
+              hoseRangeM = 125;
             }
+            applyJetExtinguishing(_jetOrigin, _jetDir, hoseRangeM, 0.78, "hose");
           }
-          playerHoseJet.update(hoseStreamActive, _jetOrigin, _jetDir, 58, elapsed);
+          playerHoseJet.update(hoseStreamActive, _jetOrigin, _jetDir, hoseRangeM, elapsed);
         }
 
         // Dynamic 3D Catenary Fire Hose Mesh from AC-40 rear pump to player hand
@@ -1736,6 +2223,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
             vrActive: isVrPresenting,
             vrSecureContext,
             isGrounded: playerGrounded,
+            nearestFireLabel: nearActiveFire?.label ?? null,
+            autoExtinguishing: Boolean(eAutoTargetFireId),
           });
         }
       }
@@ -1860,20 +2349,29 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       domEl.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      domEl.removeEventListener("webglcontextlost", onWebglContextLost);
+      domEl.removeEventListener("webglcontextrestored", onWebglContextRestored);
 
       controller0.removeEventListener("connected", onCtrl0Connected);
       controller1.removeEventListener("connected", onCtrl1Connected);
-      controller0.removeEventListener("selectstart", onSelectStart);
-      controller0.removeEventListener("selectend", onSelectEnd);
-      controller1.removeEventListener("selectstart", onSelectStart);
-      controller1.removeEventListener("selectend", onSelectEnd);
+      controller0.removeEventListener("disconnected", onCtrl0Disconnected);
+      controller1.removeEventListener("disconnected", onCtrl1Disconnected);
+      controller0.removeEventListener("selectstart", onCtrl0SelectStart);
+      controller0.removeEventListener("selectend", onCtrl0SelectEnd);
+      controller1.removeEventListener("selectstart", onCtrl1SelectStart);
+      controller1.removeEventListener("selectend", onCtrl1SelectEnd);
+      controller0.removeEventListener("squeezestart", onCtrl0SqueezeStart);
+      controller0.removeEventListener("squeezeend", onCtrl0SqueezeEnd);
+      controller1.removeEventListener("squeezestart", onCtrl1SqueezeStart);
+      controller1.removeEventListener("squeezeend", onCtrl1SqueezeEnd);
 
       sirenAudioRef.current?.dispose();
       sirenAudioRef.current = null;
       clearScenarioEntities();
 
       controls.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

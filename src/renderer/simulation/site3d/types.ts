@@ -186,6 +186,8 @@ export interface SimulationHudSnapshot {
   vrActive: boolean;
   vrSecureContext: boolean;
   isGrounded: boolean;
+  nearestFireLabel?: string | null;
+  autoExtinguishing?: boolean;
 }
 
 export interface RaycastTargets {
