@@ -145,6 +145,7 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
   const cleanGroundTargets = filterSurfaceMeshes(groundTargets);
 
   const groundY = sampleSurfaceY(desiredX, desiredZ, cleanGroundTargets, groundBaseY);
+  const minValidSurfaceY = groundBaseY - 2.0 * unitScale;
   const targetBox = computeBoundingBoxFromTargets(cleanTargetMeshes, fallbackBounds);
   const expectedY = groundY + elevationMeters * unitScale;
   const maxSceneY = Math.max(4.0, (targetBox?.max.y ?? expectedY) + 2.0);
@@ -154,7 +155,7 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
     _downRayOrigin.set(px, rayTop, pz);
     _downRaycaster.set(_downRayOrigin, _downRayDir);
     _downRaycaster.near = 0;
-    _downRaycaster.far = Math.max(1.0, rayTop - (groundBaseY - 2.0));
+    _downRaycaster.far = Math.max(1.0, rayTop - (groundBaseY - 2.5));
     return _downRaycaster.intersectObjects(meshes, false);
   };
 
@@ -189,12 +190,30 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
     probePoints.push({ x: cx, z: cz });
   }
 
+  const buildBoxGridPoints = (box: THREE.Box3, steps: number): Array<{ x: number; z: number }> => {
+    const pts: Array<{ x: number; z: number }> = [];
+    for (let ix = 0; ix < steps; ix++) {
+      const fx = ix / (steps - 1);
+      const px = box.min.x + (box.max.x - box.min.x) * (0.08 + 0.84 * fx);
+      for (let iz = 0; iz < steps; iz++) {
+        const fz = iz / (steps - 1);
+        const pz = box.min.z + (box.max.z - box.min.z) * (0.08 + 0.84 * fz);
+        pts.push({ x: px, z: pz });
+      }
+    }
+    pts.sort(
+      (a, b) =>
+        Math.hypot(a.x - desiredX, a.z - desiredZ) - Math.hypot(b.x - desiredX, b.z - desiredZ),
+    );
+    return pts;
+  };
+
   // --- Stage 1: Target Building / Equipment Raycaster ---
   if (cleanTargetMeshes.length > 0) {
     if (anchorMode === "ground") {
       for (const pt of probePoints) {
         const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
-        const lowHit = hits.find((h) => h.point.y >= groundY - 0.5 * unitScale);
+        const lowHit = hits.find((h) => h.point.y >= minValidSurfaceY);
         if (lowHit) {
           return {
             x: pt.x,
@@ -211,64 +230,87 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
         ? Math.max(expectedY + 12 * unitScale, (targetBox?.max.y ?? expectedY) + 1.0)
         : Math.max(expectedY + 12 * unitScale, maxSceneY);
 
-      let bestHit: { x: number; y: number; z: number; score: number } | null = null;
-      for (let idx = 0; idx < probePoints.length; idx++) {
-        const pt = probePoints[idx]!;
-        const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, rayTop);
-        for (const h of hits) {
-          const hy = h.point.y;
-          if (hy < groundBaseY - 0.2 * unitScale) continue;
-          // For turbine halls (CAD 080 / CAD 125), ignore outer roof hits > 34m when anchoring interior TG
-          if (!isCoreTarget && hy > groundY + 34 * unitScale) continue;
-          const distFromDesired = Math.hypot(pt.x - desiredX, pt.z - desiredZ);
-          const elevDiff = Math.abs(hy - expectedY);
-          const score = elevDiff + distFromDesired * 0.45;
-          if (!bestHit || score < bestHit.score) {
-            bestHit = { x: pt.x, y: hy, z: pt.z, score };
+      const scanInterior = (pts: Array<{ x: number; z: number }>, breakEarly: boolean) => {
+        let bestHit: { x: number; y: number; z: number; score: number } | null = null;
+        for (let idx = 0; idx < pts.length; idx++) {
+          const pt = pts[idx]!;
+          const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, rayTop);
+          for (const h of hits) {
+            const hy = h.point.y;
+            if (hy < minValidSurfaceY) continue;
+            // For turbine halls (CAD 080 / CAD 125), ignore outer roof hits > 32m when anchoring interior TG
+            if (!isCoreTarget && hy > groundY + 32 * unitScale) continue;
+            const distFromDesired = Math.hypot(pt.x - desiredX, pt.z - desiredZ);
+            const elevDiff = Math.abs(hy - expectedY);
+            const score = elevDiff + distFromDesired * 0.45;
+            if (!bestHit || score < bestHit.score) {
+              bestHit = { x: pt.x, y: hy, z: pt.z, score };
+            }
+          }
+          if (
+            breakEarly &&
+            idx === 0 &&
+            bestHit &&
+            Math.abs(bestHit.y - expectedY) <= 6 * unitScale
+          ) {
+            break;
           }
         }
-        if (idx === 0 && bestHit && Math.abs(bestHit.y - expectedY) <= 8 * unitScale) {
-          break;
-        }
+        return bestHit;
+      };
+
+      let bestHit = scanInterior(probePoints, true);
+      if (!bestHit && targetBox) {
+        bestHit = scanInterior(buildBoxGridPoints(targetBox, 7), false);
       }
 
       if (bestHit) {
         return {
           x: bestHit.x,
-          y: Math.max(groundBaseY + surfaceOffset, bestHit.y + surfaceOffset),
+          y: Math.max(minValidSurfaceY + surfaceOffset, bestHit.y + surfaceOffset),
           z: bestHit.z,
         };
       }
     } else {
       // "roof" mode: find real exterior roof / dome / stack top triangle
-      // Tall narrow vent stack (CAD 169): scan across bounding box to lock directly onto stack rim
+      // Tall narrow vent stack (CAD 169): concentric tight rings + 9x9 grid to lock directly onto stack rim
       if (targetCadPrefix === "CAD 169" && targetBox) {
+        const stackCx = (targetBox.min.x + targetBox.max.x) * 0.5;
+        const stackCz = (targetBox.min.z + targetBox.max.z) * 0.5;
+        const stackProbes: Array<{ x: number; z: number }> = [{ x: stackCx, z: stackCz }];
+        for (const rMeters of [0.6, 1.0, 1.25, 1.5, 2.0, 2.8]) {
+          const rad = rMeters * unitScale;
+          for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * Math.PI * 2;
+            stackProbes.push({
+              x: stackCx + Math.cos(a) * rad,
+              z: stackCz + Math.sin(a) * rad,
+            });
+          }
+        }
+        stackProbes.push(...buildBoxGridPoints(targetBox, 9));
+
         let highestStackHit: { x: number; y: number; z: number } | null = null;
-        const gridSteps = 5;
-        for (let ix = 0; ix < gridSteps; ix++) {
-          const fx = ix / (gridSteps - 1);
-          const px = targetBox.min.x + (targetBox.max.x - targetBox.min.x) * (0.1 + 0.8 * fx);
-          for (let iz = 0; iz < gridSteps; iz++) {
-            const fz = iz / (gridSteps - 1);
-            const pz = targetBox.min.z + (targetBox.max.z - targetBox.min.z) * (0.1 + 0.8 * fz);
-            const hits = castDownAllHits(px, pz, cleanTargetMeshes, maxSceneY);
-            if (hits.length > 0) {
-              const topY = hits[0]!.point.y;
-              if (!highestStackHit || topY > highestStackHit.y) {
-                highestStackHit = { x: px, y: topY, z: pz };
-              }
+        for (const pt of stackProbes) {
+          const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
+          if (hits.length > 0) {
+            const topY = hits[0]!.point.y;
+            if (!highestStackHit || topY > highestStackHit.y) {
+              highestStackHit = { x: pt.x, y: topY, z: pt.z };
             }
           }
         }
-        // Also probe exact desired (x, z)
-        const centerHits = castDownAllHits(desiredX, desiredZ, cleanTargetMeshes, maxSceneY);
-        if (centerHits.length > 0) {
-          const cy = centerHits[0]!.point.y;
-          if (!highestStackHit || cy >= highestStackHit.y - 3 * unitScale) {
-            highestStackHit = { x: desiredX, y: cy, z: desiredZ };
-          }
-        }
         if (highestStackHit) {
+          // If the stack mouth is a hollow ring centered at (stackCx, stackCz) within 3m, anchor at the stack centerline flush with the top rim
+          const rimRadiusMeters =
+            Math.hypot(highestStackHit.x - stackCx, highestStackHit.z - stackCz) / unitScale;
+          if (rimRadiusMeters <= 3.0) {
+            return {
+              x: stackCx,
+              y: highestStackHit.y + surfaceOffset,
+              z: stackCz,
+            };
+          }
           return {
             x: highestStackHit.x,
             y: highestStackHit.y + surfaceOffset,
@@ -277,40 +319,65 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
         }
       }
 
-      // Open switchyard (CAD 1102 ORU): stay on equipment/transformer height (<= 11m), avoid high lightning masts
-      if (targetCadPrefix === "CAD 1102") {
-        let bestOruHit: { x: number; y: number; z: number } | null = null;
-        for (const pt of probePoints) {
+      // Open switchyards (CAD 1102 ORU / CAD 503): anchor onto solid transformer/equipment tops (2.5m..10m), avoiding high masts & thin wires
+      if (targetCadPrefix === "CAD 1102" || targetCadPrefix === "CAD 503") {
+        const searchPts = targetBox
+          ? [...probePoints, ...buildBoxGridPoints(targetBox, 7)]
+          : probePoints;
+        let bestEquipHit: { x: number; y: number; z: number; dist: number } | null = null;
+        for (const pt of searchPts) {
           const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, groundY + 14 * unitScale);
           for (const h of hits) {
-            if (h.point.y >= groundY - 0.1 * unitScale && h.point.y <= groundY + 10 * unitScale) {
-              bestOruHit = { x: pt.x, y: h.point.y, z: pt.z };
+            if (h.point.y >= groundY + 2.5 * unitScale && h.point.y <= groundY + 10.5 * unitScale) {
+              const dist = Math.hypot(pt.x - desiredX, pt.z - desiredZ);
+              if (!bestEquipHit || dist < bestEquipHit.dist) {
+                bestEquipHit = { x: pt.x, y: h.point.y, z: pt.z, dist };
+              }
               break;
             }
           }
-          if (bestOruHit) break;
+          if (bestEquipHit && bestEquipHit.dist <= 3.0 * unitScale) break;
         }
-        if (bestOruHit) {
+        if (bestEquipHit) {
           return {
-            x: bestOruHit.x,
-            y: Math.max(groundY + surfaceOffset, bestOruHit.y + surfaceOffset),
-            z: bestOruHit.z,
+            x: bestEquipHit.x,
+            y: bestEquipHit.y + surfaceOffset,
+            z: bestEquipHit.z,
           };
         }
       }
 
       // Standard roofs & reactor containment domes
-      for (const pt of probePoints) {
+      const isTallStructure = Boolean(targetBox && targetBox.max.y > groundY + 4.0 * unitScale);
+      const minRoofY = isTallStructure ? groundY + 2.0 * unitScale : minValidSurfaceY;
+      const roofSearchPts = targetBox
+        ? [...probePoints, ...buildBoxGridPoints(targetBox, 7)]
+        : probePoints;
+
+      for (const pt of roofSearchPts) {
         const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
         if (hits.length > 0) {
           const topY = hits[0]!.point.y;
-          if (topY >= groundBaseY - 0.2 * unitScale) {
+          if (topY >= minRoofY) {
             return {
               x: pt.x,
               y: topY + surfaceOffset,
               z: pt.z,
             };
           }
+        }
+      }
+
+      // Accept any valid surface hit on the target building if roof threshold was not met
+      for (const pt of probePoints) {
+        const hits = castDownAllHits(pt.x, pt.z, cleanTargetMeshes, maxSceneY);
+        const valid = hits.find((h) => h.point.y >= minValidSurfaceY);
+        if (valid) {
+          return {
+            x: pt.x,
+            y: valid.point.y + surfaceOffset,
+            z: pt.z,
+          };
         }
       }
     }
@@ -326,14 +393,14 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
           let closest = hits[0]!;
           let minDiff = Math.abs(closest.point.y - expectedY);
           for (const h of hits) {
-            if (h.point.y < groundBaseY - 0.2 * unitScale) continue;
+            if (h.point.y < minValidSurfaceY) continue;
             const d = Math.abs(h.point.y - expectedY);
             if (d < minDiff) {
               minDiff = d;
               closest = h;
             }
           }
-          if (closest.point.y >= groundBaseY - 0.2 * unitScale) {
+          if (closest.point.y >= minValidSurfaceY) {
             return {
               x: pt.x,
               y: closest.point.y + surfaceOffset,
@@ -341,7 +408,7 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
             };
           }
         } else {
-          const valid = hits.find((h) => h.point.y >= groundBaseY - 0.2 * unitScale);
+          const valid = hits.find((h) => h.point.y >= minValidSurfaceY);
           if (valid) {
             return {
               x: pt.x,
@@ -354,28 +421,18 @@ export function resolveHotspotSurfacePosition(params: ResolveHotspotSurfaceParam
     }
   }
 
-  // --- Stage 3: Box3 Building / Terrain Height Fallback ---
-  if (targetBox) {
-    const clampedX = Math.max(targetBox.min.x, Math.min(targetBox.max.x, desiredX));
-    const clampedZ = Math.max(targetBox.min.z, Math.min(targetBox.max.z, desiredZ));
-    if (anchorMode === "ground" || targetCadPrefix === "CAD 1102") {
-      const clampedGround = sampleSurfaceY(clampedX, clampedZ, cleanGroundTargets, groundBaseY);
-      return { x: clampedX, y: clampedGround + surfaceOffset, z: clampedZ };
-    }
-    if (anchorMode === "interior_exact") {
-      const clampedY = Math.max(
-        Math.max(groundY, targetBox.min.y),
-        Math.min(targetBox.max.y, expectedY),
-      );
-      return { x: clampedX, y: clampedY + surfaceOffset, z: clampedZ };
-    }
-    return { x: clampedX, y: targetBox.max.y + surfaceOffset, z: clampedZ };
-  }
-
+  // --- Stage 3: Safe Ground Surface Fallback (NEVER float at Box3 max.y in empty air) ---
+  const clampedX = targetBox
+    ? Math.max(targetBox.min.x, Math.min(targetBox.max.x, desiredX))
+    : desiredX;
+  const clampedZ = targetBox
+    ? Math.max(targetBox.min.z, Math.min(targetBox.max.z, desiredZ))
+    : desiredZ;
+  const safeGroundY = sampleSurfaceY(clampedX, clampedZ, cleanGroundTargets, groundBaseY);
   return {
-    x: desiredX,
-    y: groundY + surfaceOffset,
-    z: desiredZ,
+    x: clampedX,
+    y: safeGroundY + surfaceOffset,
+    z: clampedZ,
   };
 }
 

@@ -290,23 +290,20 @@ function isGroundPadName(name: string): boolean {
   );
 }
 
-function matchesPrefix(name: string, prefix: string): boolean {
-  const norm = normalizeCadName(name);
-  if (!norm.startsWith(prefix)) return false;
-  if (norm.length === prefix.length) return true;
-  const next = norm.charAt(prefix.length);
-  return next === " " || next === "." || next === "·" || next === "-" || next === "/";
-}
-
-function hasPrefixInHierarchy(obj: THREE.Object3D, prefix: string): boolean {
+function getPrimaryCadPrefix(obj: THREE.Object3D, stopAt: THREE.Object3D | null): string | null {
   let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (cur.name && matchesPrefix(cur.name, prefix)) {
-      return true;
+  let topmostPrefix: string | null = null;
+  while (cur && cur !== stopAt) {
+    if (cur.name) {
+      const norm = normalizeCadName(cur.name);
+      const match = norm.match(/^(CAD \d+)/);
+      if (match) {
+        topmostPrefix = match[1]!;
+      }
     }
     cur = cur.parent;
   }
-  return false;
+  return topmostPrefix;
 }
 
 function toBoundingBoxInfo(box: THREE.Box3): SiteBoundingBoxInfo {
@@ -375,7 +372,7 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
     const unionBox = new THREE.Box3();
     genplanScene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
-      if (hasPrefixInHierarchy(obj, prefix)) {
+      if (getPrimaryCadPrefix(obj, genplanScene) === prefix) {
         tempBox.setFromObject(obj);
         if (!tempBox.isEmpty()) {
           unionBox.union(tempBox);
@@ -389,7 +386,7 @@ export function analyzeAssemblySite(gltf: GLTF): SiteMetricsAnalysis {
     let found: Vec3Tuple | null = null;
     genplanScene.traverse((obj) => {
       if (found || !(obj instanceof THREE.Mesh)) return;
-      if (hasPrefixInHierarchy(obj, prefix)) {
+      if (getPrimaryCadPrefix(obj, genplanScene) === prefix) {
         tempBox.setFromObject(obj);
         if (!tempBox.isEmpty()) {
           tempBox.getCenter(tempCenter);
@@ -606,10 +603,9 @@ export function buildFullGenplanInstance(
       clippableMaterialsSet.add(cloned);
     }
 
-    for (const prefix of BUILDING_PREFIXES) {
-      if (hasPrefixInHierarchy(obj, prefix)) {
-        buildingMeshes[prefix]!.push(obj);
-      }
+    const primaryCad = getPrimaryCadPrefix(obj, root);
+    if (primaryCad && buildingMeshes[primaryCad]) {
+      buildingMeshes[primaryCad]!.push(obj);
     }
 
     box.setFromObject(obj);
@@ -633,11 +629,11 @@ export function buildFullGenplanInstance(
       wallTargets.push(obj);
       // Interior reactor & turbine hall structures have elevated walkways/decks
       if (
-        hasPrefixInHierarchy(obj, "CAD 017") ||
-        hasPrefixInHierarchy(obj, "CAD 080") ||
-        hasPrefixInHierarchy(obj, "CAD 124") ||
-        hasPrefixInHierarchy(obj, "CAD 125") ||
-        hasPrefixInHierarchy(obj, "CAD 1102")
+        primaryCad === "CAD 017" ||
+        primaryCad === "CAD 080" ||
+        primaryCad === "CAD 124" ||
+        primaryCad === "CAD 125" ||
+        primaryCad === "CAD 1102"
       ) {
         walkableSurfaceTargets.push(obj);
       }

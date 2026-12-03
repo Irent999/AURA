@@ -1314,7 +1314,7 @@ export function createFireSmokeRig(
     behavior === "acute" ? 32 : behavior === "puff" ? 28 : behavior === "continuous" ? 26 : 22;
 
   // --- 1. Luminous Base Ember Pool ---
-  const baseGlowGeo = new THREE.CircleGeometry(r * 1.15, 16);
+  const baseGlowGeo = new THREE.CircleGeometry(r * 0.78, 16);
   const baseGlowMat = new THREE.MeshBasicMaterial({
     map: flameTex,
     color: behavior === "acute" ? 0xff7700 : 0xff9a1f,
