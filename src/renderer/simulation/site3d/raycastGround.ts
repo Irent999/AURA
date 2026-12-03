@@ -482,8 +482,9 @@ export function resolveHorizontalCollision(
   unitScale: number,
   wallTargets: THREE.Object3D[],
   siteBounds?: { minX: number; maxX: number; minZ: number; maxZ: number },
+  outTarget?: THREE.Vector3,
 ): THREE.Vector3 {
-  const out = desiredPos.clone();
+  const out = outTarget ? outTarget.copy(desiredPos) : desiredPos.clone();
 
   if (siteBounds) {
     out.x = Math.max(siteBounds.minX, Math.min(siteBounds.maxX, out.x));

@@ -17,6 +17,7 @@ import {
   SplitSquareHorizontal,
 } from "lucide-react";
 import { SiteAssemblyCanvas } from "./SiteAssemblyCanvas";
+import { setSiteModalActive } from "./assemblyAnalyzer";
 import { SCENARIO_LABELS, SITE_ZONE_LABELS } from "./scenarios";
 import type {
   HeldToolId,
@@ -127,8 +128,16 @@ export function SiteAssemblyModal({
   }, [isOpen, initialScenarioId, initialMchsActive, onClose]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    setSiteModalActive(true);
+    return () => {
+      setSiteModalActive(false);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!vrNotice) return;
-    const t = window.setTimeout(() => setVrNotice(null), 3500);
+    const t = window.setTimeout(() => setVrNotice(null), 10_000);
     return () => window.clearTimeout(t);
   }, [vrNotice]);
 
@@ -310,6 +319,24 @@ export function SiteAssemblyModal({
 
   const waterActive = Boolean(waterSprayManual || hud?.truckHoseActive || hud?.hoseStreamActive);
   const foamActive = Boolean(foamSprayManual || hud?.handExtinguisherActive);
+  const electronBridge =
+    typeof window !== "undefined"
+      ? (
+          window as unknown as {
+            __AURA_ELECTRON__?: {
+              isElectron?: boolean;
+              openExternalVr?: () => Promise<boolean>;
+            };
+          }
+        ).__AURA_ELECTRON__
+      : undefined;
+  const showElectronBrowserVrAction = Boolean(
+    electronBridge?.isElectron &&
+    typeof electronBridge.openExternalVr === "function" &&
+    vrNotice &&
+    /electron|openxr|webxr/i.test(vrNotice) &&
+    !hud?.vrActive,
+  );
 
   return (
     <div
@@ -433,16 +460,56 @@ export function SiteAssemblyModal({
         </div>
       )}
 
-      {/* Compact Contextual Hint Strip */}
+      {/* Compact Contextual Hint & VR Diagnostics Strip */}
       {analysis && contextHint && (
         <div
-          className="hidden lg:block absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full border text-xs font-medium text-slate-200 pointer-events-none whitespace-nowrap"
+          className={`${vrNotice ? "flex flex-wrap justify-center" : "hidden lg:flex"} items-center gap-2.5 absolute top-3 left-1/2 -translate-x-1/2 max-w-[min(90vw,860px)] px-3.5 py-1.5 rounded-xl border text-xs font-medium text-slate-200 pointer-events-auto text-center`}
           style={{
-            backgroundColor: "rgba(15, 20, 32, 0.9)",
-            borderColor: "rgba(56, 189, 248, 0.3)",
+            backgroundColor: "rgba(15, 20, 32, 0.94)",
+            borderColor: vrNotice ? "rgba(251, 191, 36, 0.55)" : "rgba(56, 189, 248, 0.3)",
           }}
         >
-          {contextHint}
+          <span>{contextHint}</span>
+          {showElectronBrowserVrAction && (
+            <button
+              type="button"
+              onClick={() => {
+                electronBridge?.openExternalVr?.().catch(() => {});
+              }}
+              className="flex-shrink-0 px-2.5 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold transition-colors"
+            >
+              Открыть в Chrome / Edge для VR
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Active VR Spectator Overlay (prevents bare black viewport on desktop tab while HMD presents) */}
+      {analysis && hud?.vrActive && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div
+            className="flex flex-col items-center gap-2.5 px-6 py-4 rounded-xl border pointer-events-auto text-center max-w-md"
+            style={{
+              backgroundColor: "rgba(12, 18, 30, 0.92)",
+              borderColor: "rgba(34, 211, 238, 0.45)",
+            }}
+          >
+            <div className="flex items-center gap-2 text-cyan-300 text-sm font-semibold">
+              <Glasses className="w-4 h-4" />
+              VR-режим активен · Изображение выводится в шлем
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Управление: левый стик/трекпад — движение, правый — поворот, курок — подача воды/пены,
+              боковая кнопка — действие [E] / АЦ-40.
+            </p>
+            <button
+              type="button"
+              onClick={() => setVrToggleNonce((n) => n + 1)}
+              className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors"
+            >
+              Выйти из VR
+            </button>
+          </div>
         </div>
       )}
 

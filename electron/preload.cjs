@@ -1,4 +1,4 @@
-const { contextBridge } = require("electron");
+const { contextBridge, ipcRenderer } = require("electron");
 
 function readElectronMetaFromArgv() {
   const prefix = "--aura-electron-meta=";
@@ -20,8 +20,10 @@ contextBridge.exposeInMainWorld("__AURA_ELECTRON__", {
   isElectron: true,
   isPackaged: Boolean(meta && meta.isPackaged),
   resourcesPath: meta && typeof meta.resourcesPath === "string" ? meta.resourcesPath : null,
+  appUrl: meta && typeof meta.appUrl === "string" ? meta.appUrl : null,
   assemblyStatus: meta && typeof meta.assemblyStatus === "string" ? meta.assemblyStatus : "unknown",
   assemblySizeBytes:
     meta && typeof meta.assemblySizeBytes === "number" ? meta.assemblySizeBytes : 0,
   assemblyFileUrl: meta && typeof meta.assemblyFileUrl === "string" ? meta.assemblyFileUrl : null,
+  openExternalVr: () => ipcRenderer.invoke("aura:open-external-vr"),
 });

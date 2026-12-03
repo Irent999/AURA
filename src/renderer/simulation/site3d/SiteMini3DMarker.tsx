@@ -3,7 +3,13 @@ import { useMap } from "react-leaflet";
 import L from "leaflet";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { analyzeAssemblySite, buildMiniSiteCoreGroup, loadAssemblyGltf } from "./assemblyAnalyzer";
+import {
+  analyzeAssemblySite,
+  buildMiniSiteCoreGroup,
+  isSiteModalActive,
+  loadAssemblyGltf,
+  subscribeSiteModalActive,
+} from "./assemblyAnalyzer";
 
 interface SiteMini3DMarkerProps {
   lat: number;
@@ -180,9 +186,10 @@ export function SiteMini3DMarker({ lat, lon, onOpenModal }: SiteMini3DMarkerProp
     let rafId = 0;
     let lastTime = performance.now();
     let frameTimer: number | null = null;
+    let pausedForModal = isSiteModalActive();
 
     const tick = () => {
-      if (cancelled) return;
+      if (cancelled || pausedForModal) return;
       const now = performance.now();
       const dt = Math.min((now - lastTime) / 1000, 0.08);
       lastTime = now;
@@ -200,10 +207,28 @@ export function SiteMini3DMarker({ lat, lon, onOpenModal }: SiteMini3DMarkerProp
       }
     };
 
-    rafId = requestAnimationFrame(tick);
+    const unsubModal = subscribeSiteModalActive((active) => {
+      pausedForModal = active;
+      if (active) {
+        cancelAnimationFrame(rafId);
+        if (frameTimer !== null) {
+          window.clearTimeout(frameTimer);
+          frameTimer = null;
+        }
+      } else if (!cancelled) {
+        lastTime = performance.now();
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(tick);
+      }
+    });
+
+    if (!pausedForModal) {
+      rafId = requestAnimationFrame(tick);
+    }
 
     return () => {
       cancelled = true;
+      unsubModal();
       cancelAnimationFrame(rafId);
       if (frameTimer !== null) window.clearTimeout(frameTimer);
       if (fallbackGroup) {

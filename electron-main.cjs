@@ -1,4 +1,4 @@
-const { app, BrowserWindow, utilityProcess, shell, dialog, session } = require("electron");
+const { app, BrowserWindow, utilityProcess, shell, dialog, session, ipcMain } = require("electron");
 const fs = require("node:fs");
 const path = require("path");
 const { pathToFileURL } = require("node:url");
@@ -10,17 +10,23 @@ const MIN_VALID_GLB_BYTES = 1024;
 let mainWindow = null;
 let serverProcess = null;
 let port = 4173;
+let activeAppUrl = null;
 
 // Enable WebXR / OpenXR / WebGL flags safely before app.whenReady()
 try {
   app.commandLine.appendSwitch(
     "enable-features",
-    "WebXR,OpenXR,WebXRIncubations,WebXROrientationSensorDevice",
+    "WebXR,OpenXR,OpenXrExtendedFeatureSupport,WebXRIncubations,WebXROrientationSensorDevice",
   );
+  app.commandLine.appendSwitch("disable-features", "XRSandbox");
+  app.commandLine.appendSwitch("force-webxr-runtime", "openxr");
   app.commandLine.appendSwitch("enable-webgl");
   app.commandLine.appendSwitch("ignore-gpu-blocklist");
   app.commandLine.appendSwitch("ignore-certificate-errors");
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+  console.log(
+    `[Electron] WebXR/OpenXR switches configured (Electron ${process.versions.electron}, Chromium ${process.versions.chrome})`,
+  );
 } catch (err) {
   console.warn("[Electron] Failed to append WebXR/GPU switches:", err);
 }
@@ -258,9 +264,12 @@ async function createWindow() {
     }
   }
 
+  activeAppUrl = url;
+
   const electronMeta = {
     isPackaged: app.isPackaged,
     resourcesPath: app.isPackaged ? process.resourcesPath : app.getAppPath(),
+    appUrl: activeAppUrl,
     assemblyStatus: assemblyInfo.status,
     assemblySizeBytes: assemblyInfo.size,
     assemblyFileUrl:
@@ -314,6 +323,14 @@ async function createWindow() {
     mainWindow.webContents.openDevTools();
   }
 }
+
+ipcMain.handle("aura:open-external-vr", async () => {
+  if (!activeAppUrl || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeAppUrl)) {
+    return false;
+  }
+  await shell.openExternal(activeAppUrl);
+  return true;
+});
 
 app.whenReady().then(async () => {
   try {

@@ -66,6 +66,29 @@ let cachedGltfPromise: Promise<GLTF> | null = null;
 let cachedGltf: GLTF | null = null;
 let loggedLfsDiagnostic = false;
 
+let activeSiteModalCount = 0;
+const modalActiveListeners = new Set<(active: boolean) => void>();
+
+export function setSiteModalActive(active: boolean): void {
+  const prev = activeSiteModalCount > 0;
+  activeSiteModalCount = Math.max(0, activeSiteModalCount + (active ? 1 : -1));
+  const next = activeSiteModalCount > 0;
+  if (prev !== next) {
+    for (const cb of modalActiveListeners) cb(next);
+  }
+}
+
+export function isSiteModalActive(): boolean {
+  return activeSiteModalCount > 0;
+}
+
+export function subscribeSiteModalActive(cb: (active: boolean) => void): () => void {
+  modalActiveListeners.add(cb);
+  return () => {
+    modalActiveListeners.delete(cb);
+  };
+}
+
 export function getCachedAssemblyGltf(): GLTF | null {
   return cachedGltf;
 }
@@ -616,24 +639,32 @@ export function buildFullGenplanInstance(
       allSiteMeshes.push(obj);
     }
 
+    const scaleFactor = analysis.unitScale / 0.01;
+    const maxHoriz = Math.max(size.x, size.z);
+    const minHoriz = Math.min(size.x, size.z);
     const isWalkableFloorOrPad =
       isGroundPadName(name) ||
       norm.includes("Рельеф") ||
       norm.includes("сельхоз") ||
-      size.y < 0.08 * (analysis.unitScale / 0.01);
+      (size.y < 0.08 * scaleFactor && maxHoriz >= 0.015 * scaleFactor);
 
     if (isWalkableFloorOrPad) {
       groundTargets.push(obj);
       walkableSurfaceTargets.push(obj);
-    } else if (isCadStructureName(name) && size.y >= 0.08) {
+    } else if (
+      isCadStructureName(name) &&
+      size.y >= 0.08 * scaleFactor &&
+      (maxHoriz >= 0.006 * scaleFactor || size.y >= 0.04 * scaleFactor)
+    ) {
       wallTargets.push(obj);
-      // Interior reactor & turbine hall structures have elevated walkways/decks
+      // Interior reactor & turbine hall structures have elevated walkways/decks (exclude slender poles/wires)
       if (
-        primaryCad === "CAD 017" ||
-        primaryCad === "CAD 080" ||
-        primaryCad === "CAD 124" ||
-        primaryCad === "CAD 125" ||
-        primaryCad === "CAD 1102"
+        minHoriz >= 0.015 * scaleFactor &&
+        (primaryCad === "CAD 017" ||
+          primaryCad === "CAD 080" ||
+          primaryCad === "CAD 124" ||
+          primaryCad === "CAD 125" ||
+          primaryCad === "CAD 1102")
       ) {
         walkableSurfaceTargets.push(obj);
       }
