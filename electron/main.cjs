@@ -13,6 +13,143 @@ let mainWindow = null;
 let serverProcess = null;
 let port = 4173;
 let activeAppUrl = null;
+let browserShellProcess = null;
+
+// ---------------------------------------------------------------------------
+// VR: Electron's built-in Chromium has NO WebXR/OpenXR support (switches cannot fix it),
+// so the app window is hosted by the installed Chrome / Edge in "app mode" (no tabs, no address bar).
+// The page, the server and the app itself are the same - only the window frame comes from the browser,
+// which makes the "Войти в VR" button enter the headset directly.
+// Opt out with AURA_FORCE_ELECTRON_WINDOW=1 (falls back to the built-in window automatically on any failure).
+// ---------------------------------------------------------------------------
+function shellLog(message) {
+  try {
+    fs.appendFileSync(
+      path.join(app.getPath("userData"), "browser-shell.log"),
+      `[${new Date().toISOString()}] ${message}\n`,
+    );
+  } catch {
+    /* logging must never break startup */
+  }
+  console.log("[Electron]", message);
+}
+
+function readRegistryAppPath(exeName) {
+  if (process.platform !== "win32") return null;
+  const { execFileSync } = require("node:child_process");
+  for (const hive of ["HKCU", "HKLM"]) {
+    try {
+      const out = execFileSync(
+        "reg",
+        ["query", `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`, "/ve"],
+        { encoding: "utf8", windowsHide: true, timeout: 4000 },
+      );
+      const m = out.match(/REG_SZ\s+(.+)$/m);
+      if (m && fs.existsSync(m[1].trim())) return m[1].trim();
+    } catch {
+      /* not registered in this hive */
+    }
+  }
+  return null;
+}
+
+function findChromiumBrowser() {
+  if (process.platform !== "win32") return null;
+  const custom = process.env.AURA_BROWSER_PATH;
+  if (custom && fs.existsSync(custom)) return custom;
+  const env = process.env;
+  const roots = [env["LOCALAPPDATA"], env["ProgramFiles"], env["ProgramFiles(x86)"]].filter(Boolean);
+  const rel = [
+    "Google\\Chrome\\Application\\chrome.exe",
+    "Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  for (const r of rel) {
+    for (const root of roots) {
+      const full = path.join(root, r);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return readRegistryAppPath("chrome.exe") || readRegistryAppPath("msedge.exe");
+}
+
+const BROWSER_SHELL_FLAGS = [
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--disable-session-crashed-bubble",
+  "--autoplay-policy=no-user-gesture-required",
+  "--start-maximized",
+];
+
+/** Opens the app in a separate Chrome/Edge "app mode" window (no tabs / address bar) that supports WebXR. */
+function launchDetachedAppWindow(url) {
+  const browserPath = findChromiumBrowser();
+  if (!browserPath) {
+    shellLog("No Chrome/Edge found for the VR window");
+    return false;
+  }
+  try {
+    const { spawn } = require("node:child_process");
+    const profileDir = path.join(app.getPath("userData"), "browser-shell-vr");
+    const child = spawn(
+      browserPath,
+      [`--app=${url}`, `--user-data-dir=${profileDir}`, ...BROWSER_SHELL_FLAGS],
+      { stdio: "ignore", detached: true },
+    );
+    child.unref();
+    shellLog(`Detached VR window started: ${browserPath} -> ${url}`);
+    return true;
+  } catch (err) {
+    shellLog(`Detached VR window failed: ${err}`);
+    return false;
+  }
+}
+
+function launchBrowserShell(browserPath, url) {
+  return new Promise((resolve) => {
+    const { spawn } = require("node:child_process");
+    const profileDir = path.join(app.getPath("userData"), "browser-shell");
+    const args = [`--app=${url}`, `--user-data-dir=${profileDir}`, ...BROWSER_SHELL_FLAGS];
+    shellLog(`Launching browser shell: ${browserPath} ${args.join(" ")}`);
+    const startedAt = Date.now();
+    let settled = false;
+    let child;
+    try {
+      child = spawn(browserPath, args, { stdio: "ignore", windowsHide: false });
+    } catch (err) {
+      shellLog(`Browser shell spawn failed: ${err}`);
+      resolve(false);
+      return;
+    }
+    browserShellProcess = child;
+    const timer = setTimeout(() => {
+      settled = true;
+      shellLog("Browser shell is running (app window is hosted by Chrome/Edge)");
+      resolve(true);
+    }, 3500);
+    child.once("error", (err) => {
+      shellLog(`Browser shell error: ${err}`);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      }
+    });
+    child.once("exit", (code) => {
+      shellLog(`Browser shell exited with code ${code} after ${Date.now() - startedAt} ms`);
+      if (!settled) {
+        // Exited immediately: handed off or failed -> use the built-in window instead
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      } else {
+        // The user closed the app window -> shut everything down
+        stopServer();
+        app.quit();
+      }
+    });
+  });
+}
+
 
 // Включение WebXR / OpenXR / WebGL в Chromium для работы с VR-шлемами и контроллерами
 try {
@@ -279,6 +416,17 @@ async function createWindow() {
         : null,
   };
 
+  if (process.env.AURA_FORCE_ELECTRON_WINDOW !== "1") {
+    const browserPath = findChromiumBrowser();
+    if (!browserPath) {
+      shellLog("No Chrome/Edge found - using the built-in Electron window (VR unavailable there)");
+    } else if (await launchBrowserShell(browserPath, url)) {
+      return;
+    } else {
+      shellLog("Browser shell failed to stay running - using the built-in Electron window");
+    }
+  }
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -328,7 +476,9 @@ ipcMain.handle("aura:open-external-vr", async () => {
   if (!activeAppUrl || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeAppUrl)) {
     return false;
   }
-  await shell.openExternal(activeAppUrl);
+  if (!launchDetachedAppWindow(activeAppUrl)) {
+    await shell.openExternal(activeAppUrl);
+  }
   return true;
 });
 

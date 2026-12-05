@@ -20,6 +20,7 @@ import {
   createReactorExplosionRig,
   createVrHandToolRig,
   createWaterJetRig,
+  setVrPointSizeScale,
   type ContaminationZoneOverlayRig,
   type DynamicFireHoseRig,
   type ExitGateRig,
@@ -41,6 +42,8 @@ import {
   getReactorSplitCameraTargets,
   getScenarioDefinitions,
   getZoneCameraTarget,
+  SCENARIO_LABELS,
+  SITE_ZONE_LABELS,
 } from "./scenarios";
 import { FireTruckSirenAudio } from "./sirenAudio";
 import type {
@@ -76,6 +79,11 @@ interface SiteAssemblyCanvasProps {
   onHeldToolChange: (tool: HeldToolId) => void;
   onToggleSiren: () => void;
   onActivateMchs?: () => void;
+  onToggleMchs?: () => void;
+  onSelectScenario?: (id: SiteScenarioId) => void;
+  onJumpZone?: (zone: SiteZoneId) => void;
+  onResetScenario?: () => void;
+  onToggleSection?: () => void;
   onWaterSprayChange?: (active: boolean) => void;
   onFoamSprayChange?: (active: boolean) => void;
   onVrStatusNotice: (message: string | null) => void;
@@ -83,6 +91,8 @@ interface SiteAssemblyCanvasProps {
   onHudUpdate: (snapshot: SimulationHudSnapshot) => void;
   onLoadError: (message: string) => void;
 }
+
+type Vec3Like = { x: number; y: number; z: number };
 
 interface ActiveFireEntity {
   id: string;
@@ -107,6 +117,8 @@ interface ActiveNpcEntity {
 }
 
 const TOOL_CYCLE: HeldToolId[] = ["dosimeter", "extinguisher", "hose"];
+// Fire depot (CAD 201): the AC-40 originally stands at the garage door, cab facing west (-X) towards the plant.
+const FIRE_DEPOT_TRUCK_SPAWN = { x: 4.8325, z: 0.892, yaw: -Math.PI / 2 };
 const MAX_HOSE_LENGTH_METERS = 350;
 const MAX_PITCH = Math.PI / 2 - 0.001;
 
@@ -156,6 +168,11 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   onHeldToolChange,
   onToggleSiren,
   onActivateMchs,
+  onToggleMchs,
+  onSelectScenario,
+  onJumpZone,
+  onResetScenario,
+  onToggleSection,
   onWaterSprayChange,
   onFoamSprayChange,
   onVrStatusNotice,
@@ -196,6 +213,18 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
   onToggleSirenRef.current = onToggleSiren;
   const onActivateMchsRef = useRef(onActivateMchs);
   onActivateMchsRef.current = onActivateMchs;
+  const onToggleMchsRef = useRef(onToggleMchs);
+  onToggleMchsRef.current = onToggleMchs;
+  const onSelectScenarioRef = useRef(onSelectScenario);
+  onSelectScenarioRef.current = onSelectScenario;
+  const onJumpZoneRef = useRef(onJumpZone);
+  onJumpZoneRef.current = onJumpZone;
+  const onResetScenarioRef = useRef(onResetScenario);
+  onResetScenarioRef.current = onResetScenario;
+  const onToggleSectionRef = useRef(onToggleSection);
+  onToggleSectionRef.current = onToggleSection;
+  const scenarioIdRef = useRef(scenarioId);
+  scenarioIdRef.current = scenarioId;
   const onWaterSprayChangeRef = useRef(onWaterSprayChange);
   onWaterSprayChangeRef.current = onWaterSprayChange;
   const onFoamSprayChangeRef = useRef(onFoamSprayChange);
@@ -268,12 +297,36 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({
+      // IMPORTANT for HTC Vive / SteamVR: create the GL context as xrCompatible from the very start.
+      // Calling makeXRCompatible() later may re-create the context or bind it to the wrong GPU,
+      // which makes the headset show "page not responding" because no frames are ever delivered.
+      const xrGlAttributes = {
         antialias: !isSoftwareGl,
-        powerPreference: "high-performance",
         alpha: false,
         stencil: false,
-      });
+        depth: true,
+        powerPreference: "high-performance",
+        xrCompatible: true,
+      } as WebGLContextAttributes;
+      const glCanvas = document.createElement("canvas");
+      const xrContext = glCanvas.getContext("webgl2", xrGlAttributes) as WebGL2RenderingContext | null;
+      if (xrContext) {
+        renderer = new THREE.WebGLRenderer({
+          canvas: glCanvas,
+          context: xrContext,
+          antialias: !isSoftwareGl,
+          alpha: false,
+          stencil: false,
+          powerPreference: "high-performance",
+        });
+      } else {
+        renderer = new THREE.WebGLRenderer({
+          antialias: !isSoftwareGl,
+          powerPreference: "high-performance",
+          alpha: false,
+          stencil: false,
+        });
+      }
     } catch (err) {
       onLoadErrorRef.current(
         err instanceof Error
@@ -380,11 +433,15 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     let ctrl1Select = false;
     let ctrl0Squeeze = false;
     let ctrl1Squeeze = false;
-    let prevVrBtnA = false;
     let prevVrLeftTrigger = false;
-    let prevVrBtnB = false;
-    let prevVrGrip = false;
+    let prevVrRightTrigger = false;
+    let prevVrMenuBtn = false;
     let prevVrJump = false;
+    let prevMenuSel0 = false;
+    let prevMenuSel1 = false;
+    let vrBothGripsFired = false;
+    let vrPointScaleAcc = 0;
+    const loggedVrButtons = new Set<string>();
     let vrYawOffset = 0;
 
     const controller0 = renderer.xr.getController(0);
@@ -549,6 +606,28 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     let playerPitch = -0.06;
     let playerVelY = 0;
     let playerGrounded = true;
+
+    // --- Anti-trap system: remembered safe spots, fall/pit detection, stuck & clipping rescue ---
+    interface SafeSpot {
+      x: number;
+      y: number;
+      z: number;
+    }
+    const safeSpots: SafeSpot[] = [];
+    let wasAirborne = false;
+    let fallStartY = 0;
+    let pitLock = false;
+    let pitLandX = 0;
+    let pitLandZ = 0;
+    let headCheckAcc = 0;
+    let headBlocked = false;
+    let headBlockedTimer = 0;
+    let stuckAcc = 0;
+    let stuckTime = 0;
+    let stuckRefX = Number.NaN;
+    let stuckRefZ = Number.NaN;
+    let vrBothGripsTimer = 0;
+    let rescueCooldownUntil = 0;
     let accumulatedMicroSv = 0;
     let walkAnimPhase = 0;
     let hoseUnlockedFromTruck = false;
@@ -593,6 +672,79 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
     let vrFirstFrameLogged = false;
     let vrMissingPoseLogged = false;
     let vrTickErrorCount = 0;
+
+    // Notices are shown on the desktop HUD and (for VR) mirrored into the in-headset HUD
+    let latestVrNotice: string | null = null;
+    let latestVrNoticeAt = 0;
+    let latestHudSnapshot: SimulationHudSnapshot | null = null;
+    const notify = (message: string | null) => {
+      latestVrNotice = message;
+      latestVrNoticeAt = performance.now();
+      onVrStatusNoticeRef.current(message);
+    };
+    const emitHud = (snapshot: SimulationHudSnapshot) => {
+      latestHudSnapshot = snapshot;
+      onHudUpdateRef.current(snapshot);
+    };
+
+    // --- VR daylight look: bright sky/fog/lights while inside the headset (desktop keeps the night look) ---
+    let vrBrightLook = false;
+    const applyVrLook = (on: boolean) => {
+      vrBrightLook = on;
+      scene.background = new THREE.Color(on ? 0x9fc8ee : 0x0c1422);
+      // In VR the view space is measured in real metres (the rig is scaled by unitScale), so desktop-tuned fog
+      // density and the 250-unit far plane would hide everything beyond a couple of buildings -> no fog + long range.
+      scene.fog = on ? null : new THREE.FogExp2(0x0c1422, activeSceneMode === "cutaway" ? 0.015 : 0.036);
+      camera.near = on ? 0.1 : 0.0008;
+      camera.far = on ? 8000 : 250;
+      camera.updateProjectionMatrix();
+      renderer.toneMappingExposure = on ? 1.5 : 1.08;
+      hemi.intensity = on ? 1.5 : 0.85;
+      hemi.groundColor.set(on ? 0x8a9a7a : 0x1e293b);
+      sun.intensity = on ? 2.6 : 2.1;
+      fill.intensity = on ? 1.0 : 0.65;
+      const envScene = scene as THREE.Scene & { environmentIntensity?: number };
+      if ("environmentIntensity" in envScene) {
+        envScene.environmentIntensity = on ? 1.6 : 1;
+      }
+    };
+
+    // --- Fire truck "open cab" in VR: make the truck body see-through so the driver can see the road ---
+    let truckXrayOn = false;
+    const truckOrigMats = new Map<
+      THREE.Material,
+      { transparent: boolean; opacity: number; depthWrite: boolean }
+    >();
+    const setTruckXray = (root: THREE.Object3D, on: boolean) => {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (on) {
+            if (!truckOrigMats.has(m)) {
+              truckOrigMats.set(m, {
+                transparent: m.transparent,
+                opacity: m.opacity,
+                depthWrite: m.depthWrite,
+              });
+            }
+            m.transparent = true;
+            m.opacity = Math.min(m.opacity, 0.2);
+            m.depthWrite = false;
+          } else {
+            const o = truckOrigMats.get(m);
+            if (o) {
+              m.transparent = o.transparent;
+              m.opacity = o.opacity;
+              m.depthWrite = o.depthWrite;
+            }
+          }
+          m.needsUpdate = true;
+        }
+      });
+      if (!on) truckOrigMats.clear();
+    };
 
     const getFireCenter = (
       fire: ActiveFireEntity,
@@ -826,6 +978,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       if (!e.repeat) {
         if (e.code === "KeyE" || e.key.toLowerCase() === "e") {
           handleContextActionE();
+        } else if (e.code === "KeyT" && controlModeRef.current === "first_person") {
+          rescuePlayer("manual");
         } else if (e.code === "KeyH") {
           onToggleSirenRef.current();
         } else if (e.code === "Space" && controlModeRef.current === "first_person") {
@@ -923,7 +1077,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         window.clearTimeout(softwareTimer);
         softwareTimer = null;
       }
-      onVrStatusNoticeRef.current("Контекст WebGL потерян — восстановление GPU…");
+      notify("Контекст WebGL потерян — восстановление GPU…");
     };
 
     const onWebglContextRestored = () => {
@@ -948,7 +1102,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       } else {
         renderer.setAnimationLoop(animateTick);
       }
-      onVrStatusNoticeRef.current("Контекст WebGL восстановлен");
+      notify("Контекст WebGL восстановлен");
     };
 
     domEl.addEventListener("webglcontextlost", onWebglContextLost);
@@ -992,6 +1146,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         scenarioGroup.remove(truckRig.group);
         truckRig.dispose();
         truckRig = null;
+        truckXrayOn = false;
+        truckOrigMats.clear();
       }
       if (playerRig) {
         scenarioGroup.remove(playerRig.group);
@@ -1031,6 +1187,1438 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       }
     };
 
+
+    // --- Geometry-aware zone spawn: finds a real, collision-free standing spot next to the zone's equipment ---
+    interface ZoneSpawn {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+    }
+    interface ZoneSpawnSpec {
+      box: THREE.Box3;
+      /** Preferred floor/platform elevation (scene units) */
+      prefY: number;
+      /** Allowed +/- floor elevation window around prefY (scene units); ignored for ground zones */
+      yRange: number;
+      ground: boolean;
+      /** Standoff distances (real meters) from the equipment footprint edge; negative = inside footprint */
+      standoffsM: number[];
+      idealStandoffM: number;
+      faceCenter: boolean;
+      /** Sample candidates along the footprint perimeter (long machines) instead of an angular ring */
+      perimeter?: boolean;
+      /** Penalty weight for being far (along Z) from the footprint's middle */
+      zCentrality?: number;
+      /** Look at the nearest point of the footprint (perpendicular to long machines) instead of its centre */
+      faceNearest?: boolean;
+    }
+    const spawnCache = new Map<SiteZoneId, ZoneSpawn | null>();
+    const _spawnRay = new THREE.Raycaster();
+    const _spawnOrigin = new THREE.Vector3();
+    const _spawnDir = new THREE.Vector3();
+    const _spawnNormal = new THREE.Vector3();
+    const _DOWN = new THREE.Vector3(0, -1, 0);
+    const _UP = new THREE.Vector3(0, 1, 0);
+
+    const boxFromInfo = (b: { min: Vec3Like; max: Vec3Like }) =>
+      new THREE.Box3(
+        new THREE.Vector3(b.min.x, b.min.y, b.min.z),
+        new THREE.Vector3(b.max.x, b.max.y, b.max.z),
+      );
+    const boxAround = (c: Vec3Like, halfM: number, s: number) =>
+      new THREE.Box3(
+        new THREE.Vector3(c.x - halfM * s, c.y, c.z - halfM * s),
+        new THREE.Vector3(c.x + halfM * s, c.y, c.z + halfM * s),
+      );
+
+    /**
+     * Locates the turbine-generator line of a turbine hall: its rotor shaft is the only long (>= 60 m),
+     * slender (<= 4 m x 4 m) body raised above the floor. Returns the TG footprint (foundation width)
+     * and the operating-deck elevation (just below the shaft).
+     */
+    const detectTurbineGenerator = (
+      prefix: "CAD 080" | "CAD 125",
+      s: number,
+    ): { box: THREE.Box3; deckY: number } | null => {
+      const meshes = raycastTargets.buildingMeshes[prefix];
+      if (!meshes || meshes.length === 0) return null;
+      const shaft = new THREE.Box3();
+      const tmp = new THREE.Box3();
+      const size = new THREE.Vector3();
+      for (const root of meshes) {
+        root.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          tmp.setFromObject(o);
+          if (tmp.isEmpty()) return;
+          tmp.getSize(size);
+          if (size.z >= 60 * s && size.x <= 4 * s && size.y <= 4 * s && tmp.min.y >= 5 * s) {
+            shaft.union(tmp);
+          }
+        });
+      }
+      if (shaft.isEmpty()) return null;
+      const cx = (shaft.min.x + shaft.max.x) / 2;
+      const box = new THREE.Box3(
+        new THREE.Vector3(cx - 6 * s, 0, shaft.min.z),
+        new THREE.Vector3(cx + 6 * s, shaft.max.y, shaft.max.z),
+      );
+      return { box, deckY: shaft.min.y - 1.0 * s };
+    };
+
+    const buildZoneSpawnSpec = (zone: SiteZoneId): ZoneSpawnSpec | null => {
+      if (!siteAnalysis) return null;
+      const a = siteAnalysis.anchors;
+      const g = siteAnalysis.groundBaseY;
+      const s = siteAnalysis.unitScale;
+      switch (zone) {
+        case "reactor_1": {
+          const core = boxFromInfo(a.reactor1CoreBounds);
+          const box = core.isEmpty() ? boxFromInfo(a.reactor1Bounds) : core;
+          return {
+            box,
+            prefY: g + 33 * s,
+            yRange: 9 * s,
+            ground: false,
+            standoffsM: [2.5, 4, 6, 8, 11, 15],
+            idealStandoffM: 4,
+            faceCenter: true,
+          };
+        }
+        case "turbine_hall_1":
+        case "turbine_hall_2": {
+          const isHall1 = zone === "turbine_hall_1";
+          const tg = detectTurbineGenerator(isHall1 ? "CAD 080" : "CAD 125", s);
+          if (tg) {
+            // Stand on the operating-deck walkway right beside the turbine-generator, mid-length, facing it
+            return {
+              box: tg.box,
+              prefY: tg.deckY,
+              yRange: 3 * s,
+              ground: false,
+              standoffsM: [1.5, 2, 2.5, 3, 4, 5, 7],
+              idealStandoffM: 2.5,
+              faceCenter: true,
+              perimeter: true,
+              zCentrality: 2.0,
+              faceNearest: true,
+            };
+          }
+          return {
+            box: boxFromInfo(isHall1 ? a.turbine1Bounds : a.turbine2Bounds),
+            prefY: g + 19.5 * s,
+            yRange: 8 * s,
+            ground: false,
+            standoffsM: [2.5, 4, 6, 8, 11, 15],
+            idealStandoffM: 4,
+            faceCenter: true,
+          };
+        }
+        case "oru_switchyard":
+          return {
+            box: boxFromInfo(a.oruBounds),
+            prefY: g,
+            yRange: 3 * s,
+            ground: true,
+            standoffsM: [-10, -6, -3, 2, 4, 7, 11],
+            idealStandoffM: -3,
+            faceCenter: true,
+          };
+        case "cooling_towers":
+          return {
+            box: boxAround(a.coolingTowers, 30, s),
+            prefY: g,
+            yRange: 3 * s,
+            ground: true,
+            standoffsM: [5, 9, 14, 20, 28],
+            idealStandoffM: 9,
+            faceCenter: true,
+          };
+        case "kpp_exit":
+          return {
+            box: boxAround(a.kppExitMain, 3, s),
+            prefY: g,
+            yRange: 3 * s,
+            ground: true,
+            standoffsM: [3, 6, 9, 13, 18],
+            idealStandoffM: 6,
+            faceCenter: true,
+          };
+        case "center_plaza":
+          return {
+            box: boxAround(a.playerSpawn, 2, s),
+            prefY: g,
+            yRange: 3 * s,
+            ground: true,
+            standoffsM: [-1, 2, 5, 8, 12],
+            idealStandoffM: 0,
+            faceCenter: false,
+          };
+        default:
+          return null;
+      }
+    };
+
+    /** All upward/downward-facing horizontal surfaces under (x, z), top to bottom (candidate floors). */
+    const castFloorsAt = (x: number, z: number, topY: number, bottomY: number, s: number) => {
+      const ys: number[] = [];
+      if (raycastTargets.walkableSurfaceTargets.length === 0) return ys;
+      _spawnOrigin.set(x, topY, z);
+      _spawnRay.set(_spawnOrigin, _DOWN);
+      _spawnRay.near = 0;
+      _spawnRay.far = Math.max(0.01, topY - bottomY);
+      const hits = _spawnRay.intersectObjects(raycastTargets.walkableSurfaceTargets, false);
+      for (const h of hits) {
+        if (!h.face) continue;
+        _spawnNormal.copy(h.face.normal).transformDirection(h.object.matrixWorld);
+        if (Math.abs(_spawnNormal.y) < 0.7) continue;
+        if (ys.some((yy) => Math.abs(yy - h.point.y) < 0.15 * s)) continue;
+        ys.push(h.point.y);
+        if (ys.length >= 8) break;
+      }
+      return ys;
+    };
+
+    /** Returns openness 0..1 if a player can stand at (x, y, z) without being inside/under geometry, else null. */
+    const probeStandingSpot = (x: number, y: number, z: number, s: number): number | null => {
+      const walls = raycastTargets.wallTargets;
+      // Headroom: nothing solid within ~2 m above the floor (ceiling / equipment overhead)
+      _spawnOrigin.set(x, y + 0.12 * s, z);
+      _spawnRay.set(_spawnOrigin, _UP);
+      _spawnRay.near = 0;
+      _spawnRay.far = 2.0 * s;
+      if (walls.length > 0 && _spawnRay.intersectObjects(walls, false).length > 0) return null;
+      if (
+        raycastTargets.groundTargets.length > 0 &&
+        _spawnRay.intersectObjects(raycastTargets.groundTargets, false).length > 0
+      ) {
+        return null;
+      }
+
+      // Free space around the body (same probe height the walking collision uses: +1.0 m) + knee/head heights
+      const maxProbe = 4.0 * s;
+      let freeSum = 0;
+      let samples = 0;
+      const heights = [0.45, 1.0, 1.6];
+      for (let k = 0; k < 8; k++) {
+        const ang = (k / 8) * Math.PI * 2;
+        _spawnDir.set(Math.cos(ang), 0, Math.sin(ang));
+        for (const hM of heights) {
+          _spawnOrigin.set(x, y + hM * s, z);
+          _spawnRay.set(_spawnOrigin, _spawnDir);
+          _spawnRay.near = 0;
+          _spawnRay.far = maxProbe;
+          const hits = walls.length > 0 ? _spawnRay.intersectObjects(walls, false) : [];
+          const d = hits.length > 0 ? hits[0]!.distance : maxProbe;
+          if (d < 0.9 * s) return null; // too tight: inside or hugging a wall, would also trap the collision probe
+          freeSum += d;
+          samples++;
+        }
+      }
+      return freeSum / samples / maxProbe;
+    };
+
+    const findZoneSpawn = (zone: SiteZoneId, fallback: ZoneSpawn): ZoneSpawn | null => {
+      if (!siteAnalysis) return null;
+      if (spawnCache.has(zone)) return spawnCache.get(zone) ?? null;
+
+      const spec = buildZoneSpawnSpec(zone);
+      if (!spec) {
+        spawnCache.set(zone, null);
+        return null;
+      }
+      const s = siteAnalysis.unitScale;
+      const g = siteAnalysis.groundBaseY;
+      const t0 = performance.now();
+      const center = spec.box.getCenter(new THREE.Vector3());
+      const half = spec.box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+      const hx = Math.max(half.x, 0.5 * s);
+      const hz = Math.max(half.z, 0.5 * s);
+
+      interface Cand {
+        x: number;
+        z: number;
+        dM: number;
+        boundaryR: number;
+        r: number;
+      }
+      const cands: Cand[] = [];
+      if (spec.perimeter) {
+        for (const dM of spec.standoffsM) {
+          const ex = hx + dM * s;
+          const ez = hz + dM * s;
+          const step = 3 * s;
+          for (let zz = -ez; zz <= ez + 1e-9; zz += step) {
+            cands.push({ x: center.x + ex, z: center.z + zz, dM, boundaryR: 0, r: Math.hypot(ex, zz) });
+            cands.push({ x: center.x - ex, z: center.z + zz, dM, boundaryR: 0, r: Math.hypot(ex, zz) });
+          }
+          for (let xx = -ex + step; xx <= ex - step + 1e-9; xx += step) {
+            cands.push({ x: center.x + xx, z: center.z + ez, dM, boundaryR: 0, r: Math.hypot(xx, ez) });
+            cands.push({ x: center.x + xx, z: center.z - ez, dM, boundaryR: 0, r: Math.hypot(xx, ez) });
+          }
+        }
+      }
+      for (const dM of spec.perimeter ? [] : spec.standoffsM) {
+        for (let k = 0; k < 24; k++) {
+          const ang = (k / 24) * Math.PI * 2;
+          const ux = Math.cos(ang);
+          const uz = Math.sin(ang);
+          const boundaryR = 1 / Math.max(Math.abs(ux) / hx, Math.abs(uz) / hz);
+          const r = boundaryR + dM * s;
+          if (r < 0.8 * s) continue;
+          cands.push({ x: center.x + ux * r, z: center.z + uz * r, dM, boundaryR, r });
+        }
+      }
+      cands.sort((a, b) => Math.abs(a.dM - spec.idealStandoffM) - Math.abs(b.dM - spec.idealStandoffM));
+
+      let best: (ZoneSpawn & { score: number }) | null = null;
+      const topY = spec.ground ? g + 6 * s : spec.prefY + spec.yRange + 1 * s;
+      const bottomY = spec.ground ? g - 3 * s : spec.prefY - spec.yRange;
+
+      for (let i = 0; i < cands.length; i++) {
+        if (performance.now() - t0 > 1800) break;
+        const c = cands[i]!;
+        const floors = castFloorsAt(c.x, c.z, topY, bottomY, s);
+        if (floors.length === 0) continue;
+
+        let candidateFloors = floors;
+        if (spec.ground) {
+          // Ground zones: only the floor closest to terrain level (never rooftops / decks)
+          let nearest = floors[0]!;
+          for (const fy of floors) {
+            if (Math.abs(fy - g) < Math.abs(nearest - g)) nearest = fy;
+          }
+          candidateFloors = Math.abs(nearest - g) <= 2.5 * s ? [nearest] : [];
+        }
+
+        for (const fy of candidateFloors) {
+          const openness = probeStandingSpot(c.x, fy, c.z, s);
+          if (openness === null) continue;
+
+          let score = openness * 2;
+          score -= Math.abs(c.dM - spec.idealStandoffM) * 0.06;
+          if (!spec.ground) score -= (Math.abs(fy - spec.prefY) / s) * 0.15;
+          if (spec.zCentrality) score -= (Math.abs(c.z - center.z) / (2 * hz)) * spec.zCentrality;
+
+          if (spec.faceCenter && c.dM > 0 && raycastTargets.wallTargets.length > 0) {
+            // Penalise spots whose view of the equipment is blocked by another structure
+            _spawnOrigin.set(c.x, fy + 1.6 * s, c.z);
+            const losTx = spec.faceNearest ? Math.min(Math.max(c.x, spec.box.min.x), spec.box.max.x) : center.x;
+            const losTz = spec.faceNearest ? Math.min(Math.max(c.z, spec.box.min.z), spec.box.max.z) : center.z;
+            _spawnDir.set(losTx - c.x, 0, losTz - c.z).normalize();
+            _spawnRay.set(_spawnOrigin, _spawnDir);
+            _spawnRay.near = 0;
+            _spawnRay.far = c.r;
+            const los = _spawnRay.intersectObjects(raycastTargets.wallTargets, false);
+            if (los.length > 0 && los[0]!.distance < c.dM * s - 0.8 * s) score -= 1.0;
+          }
+
+          if (!best || score > best.score) {
+            const faceTx = spec.faceNearest ? Math.min(Math.max(c.x, spec.box.min.x), spec.box.max.x) : center.x;
+            const faceTz = spec.faceNearest ? Math.min(Math.max(c.z, spec.box.min.z), spec.box.max.z) : center.z;
+            const yaw = spec.faceCenter
+              ? Math.atan2(-(faceTx - c.x), -(faceTz - c.z))
+              : fallback.yaw;
+            best = { x: c.x, y: fy, z: c.z, yaw, score };
+          }
+        }
+        if (best && best.score >= 1.75) break;
+      }
+
+      const result: ZoneSpawn | null = best
+        ? { x: best.x, y: best.y, z: best.z, yaw: best.yaw }
+        : null;
+      console.info(
+        `[AURA-SPAWN] ${zone}:`,
+        result
+          ? {
+              x: +result.x.toFixed(4),
+              y: +result.y.toFixed(4),
+              z: +result.z.toFixed(4),
+              heightM: +((result.y - g) / s).toFixed(1),
+              score: best ? +best.score.toFixed(2) : 0,
+              ms: Math.round(performance.now() - t0),
+            }
+          : "no safe spot found, using preset",
+      );
+      spawnCache.set(zone, result);
+      return result;
+    };
+
+    // ======================= VR spectator mirror: show the headset view on the PC screen =======================
+    // The WebGL canvas is owned by the XR session while presenting, so the page itself shows nothing.
+    // We render the scene once more from the exact head pose (same field of view as one eye) into an
+    // off-screen target sized to the window, read it back asynchronously (no GPU stall) and paint it
+    // 1:1 into a normal 2D canvas that overlays the page.
+    let mirrorEnabled = true;
+    let mirrorPending = false;
+    let mirrorLastMs = 0;
+    let mirrorIntervalMs = 70;
+    let mirrorFrameDtAvg = 0.011;
+    let mirrorW = 1280;
+    let mirrorH = 720;
+    let mirrorRT: THREE.WebGLRenderTarget | null = null;
+    let mirrorBuf = new Uint8Array(mirrorW * mirrorH * 4);
+    let mirrorImage: ImageData | null = null;
+    const mirrorRig = new THREE.Group();
+    mirrorRig.name = "AURA_VR_MirrorRig";
+    scene.add(mirrorRig);
+    const mirrorCam = new THREE.PerspectiveCamera(70, mirrorW / mirrorH, 0.1, 8000);
+    mirrorRig.add(mirrorCam);
+    const mirrorHeadQuat = new THREE.Quaternion();
+    const mirrorHeadPos = new THREE.Vector3();
+
+    if (getComputedStyle(container).position === "static") container.style.position = "relative";
+    const mirrorCanvas = document.createElement("canvas");
+    mirrorCanvas.width = mirrorW;
+    mirrorCanvas.height = mirrorH;
+    mirrorCanvas.setAttribute("aria-label", "Трансляция из VR-шлема");
+    Object.assign(mirrorCanvas.style, {
+      position: "absolute",
+      inset: "0",
+      width: "100%",
+      height: "100%",
+      objectFit: "contain",
+      background: "#05080f",
+      display: "none",
+      pointerEvents: "none",
+    });
+    container.appendChild(mirrorCanvas);
+    const mirrorCtx = mirrorCanvas.getContext("2d");
+    const mirrorTmp = document.createElement("canvas");
+    mirrorTmp.width = mirrorW;
+    mirrorTmp.height = mirrorH;
+    const mirrorTmpCtx = mirrorTmp.getContext("2d");
+
+    // Off-screen targets skip tone mapping, so approximate the headset's ACES + exposure look with a LUT
+    const mirrorLut = new Uint8Array(256);
+    {
+      const exposure = 1.5;
+      for (let i = 0; i < 256; i++) {
+        const c = i / 255;
+        const lin = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        const x = lin * exposure;
+        const aces = Math.min(1, Math.max(0, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)));
+        const out = aces <= 0.0031308 ? aces * 12.92 : 1.055 * Math.pow(aces, 1 / 2.4) - 0.055;
+        mirrorLut[i] = Math.round(Math.min(1, Math.max(0, out)) * 255);
+      }
+    }
+
+    /** Match the mirror resolution to the window so it is shown 1:1 (no up-scaling blur, no stretching). */
+    const ensureMirrorSize = (targetH: number) => {
+      const cw = container.clientWidth || 1280;
+      const ch = container.clientHeight || 720;
+      const w = Math.max(320, Math.min(2560, Math.round((targetH * (cw / ch)) / 2) * 2));
+      if (w === mirrorW && targetH === mirrorH && mirrorRT) return;
+      mirrorW = w;
+      mirrorH = targetH;
+      mirrorCanvas.width = mirrorW;
+      mirrorCanvas.height = mirrorH;
+      mirrorTmp.width = mirrorW;
+      mirrorTmp.height = mirrorH;
+      mirrorImage = mirrorTmpCtx ? mirrorTmpCtx.createImageData(mirrorW, mirrorH) : null;
+      mirrorBuf = new Uint8Array(mirrorW * mirrorH * 4);
+      mirrorRT?.dispose();
+      mirrorRT = new THREE.WebGLRenderTarget(mirrorW, mirrorH, {
+        depthBuffer: true,
+        samples: 0,
+        colorSpace: THREE.SRGBColorSpace,
+      });
+      mirrorCam.aspect = mirrorW / mirrorH;
+      mirrorCam.updateProjectionMatrix();
+    };
+
+    const paintMirrorMessage = (text: string) => {
+      if (!mirrorCtx) return;
+      mirrorCtx.setTransform(1, 0, 0, 1, 0, 0);
+      mirrorCtx.fillStyle = "#05080f";
+      mirrorCtx.fillRect(0, 0, mirrorW, mirrorH);
+      mirrorCtx.fillStyle = "#94a3b8";
+      mirrorCtx.font = `bold ${Math.round(mirrorH / 28)}px sans-serif`;
+      mirrorCtx.textAlign = "center";
+      mirrorCtx.textBaseline = "middle";
+      mirrorCtx.fillText(text, mirrorW / 2, mirrorH / 2);
+    };
+
+    const setMirrorVisible = (on: boolean) => {
+      mirrorCanvas.style.display = on ? "block" : "none";
+      if (on) paintMirrorMessage("Трансляция из VR-шлема…");
+      mirrorPending = false;
+    };
+
+    const drawMirrorFrame = (rgba: Uint8Array) => {
+      if (!mirrorCtx || !mirrorTmpCtx || !mirrorImage || mirrorCanvas.style.display === "none") return;
+      if (rgba.length !== mirrorW * mirrorH * 4) return; // size changed while the readback was in flight
+      const data = mirrorImage.data;
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = mirrorLut[rgba[i]!]!;
+        data[i + 1] = mirrorLut[rgba[i + 1]!]!;
+        data[i + 2] = mirrorLut[rgba[i + 2]!]!;
+        data[i + 3] = 255;
+      }
+      mirrorTmpCtx.putImageData(mirrorImage, 0, 0);
+      mirrorCtx.setTransform(1, 0, 0, -1, 0, mirrorH); // readback is bottom-up
+      mirrorCtx.drawImage(mirrorTmp, 0, 0);
+      mirrorCtx.setTransform(1, 0, 0, 1, 0, 0);
+      const fs = Math.max(12, Math.round(mirrorH / 48));
+      mirrorCtx.font = `bold ${fs}px sans-serif`;
+      const text = "● VR · трансляция из шлема";
+      const tw = mirrorCtx.measureText(text).width;
+      mirrorCtx.fillStyle = "rgba(5,8,15,0.6)";
+      mirrorCtx.fillRect(fs * 0.6, mirrorH - fs * 2.4, tw + fs * 1.4, fs * 1.8);
+      mirrorCtx.fillStyle = "#67e8f9";
+      mirrorCtx.textAlign = "left";
+      mirrorCtx.textBaseline = "middle";
+      mirrorCtx.fillText(text, fs * 1.3, mirrorH - fs * 1.5);
+    };
+
+    /** Called at the end of an XR frame, after the headset render, to produce a spectator frame. */
+    const renderMirrorFrame = (nowMs: number, frameDt: number, us: number) => {
+      mirrorFrameDtAvg = mirrorFrameDtAvg * 0.9 + frameDt * 0.1;
+      const slow = mirrorFrameDtAvg > 0.0125; // headset frames are getting late -> mirror lighter and rarer
+      mirrorIntervalMs = slow ? 220 : 70;
+      if (!mirrorEnabled || mirrorPending || !renderer.xr.isPresenting) return;
+      if (nowMs - mirrorLastMs < mirrorIntervalMs) return;
+
+      const xrCam = renderer.xr.getCamera();
+      xrCam.getWorldPosition(mirrorHeadPos);
+      if (mirrorHeadPos.lengthSq() === 0) return; // no head pose yet
+      mirrorLastMs = nowMs;
+      ensureMirrorSize(slow ? 540 : 720);
+      if (!mirrorRT) return;
+
+      // Exact head pose, and the same horizontal field of view as one eye of the headset
+      xrCam.getWorldQuaternion(mirrorHeadQuat);
+      let hFov = (100 * Math.PI) / 180;
+      const eye = xrCam.cameras?.[0];
+      if (eye) {
+        const pe = eye.projectionMatrix.elements;
+        if (pe[0] && Math.abs(pe[0]) > 1e-6) {
+          hFov = Math.atan((1 - pe[8]!) / pe[0]) + Math.atan((1 + pe[8]!) / pe[0]);
+        }
+      }
+      const vFov = 2 * Math.atan(Math.tan(hFov / 2) / mirrorCam.aspect);
+      const vDeg = Math.min(100, Math.max(40, (vFov * 180) / Math.PI));
+      if (Math.abs(mirrorCam.fov - vDeg) > 0.05) {
+        mirrorCam.fov = vDeg;
+        mirrorCam.updateProjectionMatrix();
+      }
+      mirrorRig.scale.setScalar(us);
+      mirrorCam.position.copy(mirrorHeadPos).divideScalar(us);
+      mirrorCam.quaternion.copy(mirrorHeadQuat);
+      mirrorRig.updateMatrixWorld(true);
+
+      const rt = mirrorRT;
+      const prevTarget = renderer.getRenderTarget();
+      const prevXrEnabled = renderer.xr.enabled;
+      try {
+        renderer.xr.enabled = false;
+        renderer.setRenderTarget(rt);
+        renderer.render(scene, mirrorCam);
+        mirrorPending = true;
+        renderer
+          .readRenderTargetPixelsAsync(rt, 0, 0, mirrorW, mirrorH, mirrorBuf)
+          .then((buf) => drawMirrorFrame(buf as Uint8Array))
+          .catch((err) => {
+            console.warn("[AURA-VR] Mirror readback failed:", err);
+            mirrorEnabled = false;
+            paintMirrorMessage("Трансляция недоступна");
+          })
+          .finally(() => {
+            mirrorPending = false;
+          });
+      } finally {
+        renderer.setRenderTarget(prevTarget);
+        renderer.xr.enabled = prevXrEnabled;
+      }
+    };
+
+    // ======================= VR: in-headset menu, teleport, point-size scaling =======================
+    // In VR the camera rig is scaled by unitScale, so view-space distances are 1/unitScale times larger.
+    // PointsMaterial (smoke / flames / water / foam / sparks) shrinks accordingly -> scale sizes back up.
+    const applyVrPointScale = (vr: boolean) => {
+      if (!siteAnalysis) return;
+      const unit = siteAnalysis.unitScale;
+      setVrPointSizeScale(vr ? 1 / unit : 1);
+      scenarioGroup?.traverse((o) => {
+        if (!(o instanceof THREE.Points)) return;
+        const m = o.material;
+        if (!(m instanceof THREE.PointsMaterial) || !m.sizeAttenuation) return;
+        if (m.userData.vrManaged) return; // animated every frame by its rig (flames)
+        if (m.userData.baseSize === undefined) m.userData.baseSize = m.size;
+        const target = vr ? (m.userData.baseSize as number) / unit : (m.userData.baseSize as number);
+        if (m.size !== target) m.size = target;
+      });
+    };
+
+    const VR_MENU_ZONES: SiteZoneId[] = [
+      "center_plaza",
+      "reactor_1",
+      "turbine_hall_1",
+      "turbine_hall_2",
+      "oru_switchyard",
+      "cooling_towers",
+      "kpp_exit",
+    ];
+    const VR_MENU_SCENARIOS: SiteScenarioId[] = ["plume", "puff", "shortTerm", "longTerm"];
+    const VR_MENU_TOOLS: { id: HeldToolId; label: string }[] = [
+      { id: "dosimeter", label: "Дозиметр" },
+      { id: "extinguisher", label: "Огнетушитель" },
+      { id: "hose", label: "Рукав" },
+    ];
+    const TOOL_LABELS: Record<HeldToolId, string> = {
+      dosimeter: "Дозиметр",
+      extinguisher: "Огнетушитель",
+      hose: "Рукав",
+    };
+    const ZONE_COLORS: Record<string, string> = {
+      normal: "#10b981",
+      elevated: "#eab308",
+      high: "#f97316",
+      danger: "#ef4444",
+    };
+    const ZONE_STATUS: Record<string, string> = {
+      normal: "НОРМА",
+      elevated: "ПОВЫШЕН",
+      high: "ВЫСОКИЙ",
+      danger: "ОПАСНО",
+    };
+
+    // The VR HUD is ONE texture panel with three states: compact (always-on status strip + quick buttons),
+    // full (status + scenarios + locations + controls) and hidden (tiny "HUD" pill).
+    const HUD_PX_W = 1024;
+    const HUD_PX_H = 780;
+    type HudMode = "compact" | "full" | "hidden";
+    const HUD_REGIONS: Record<HudMode, { w: number; h: number; ppm: number }> = {
+      compact: { w: 1024, h: 204, ppm: 1.2 / 1024 },
+      full: { w: 1024, h: 780, ppm: 1.8 / 1024 },
+      hidden: { w: 232, h: 64, ppm: 1.2 / 1024 },
+    };
+
+    interface VrMenuButton {
+      id: string;
+      label: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      active: () => boolean;
+      onClick: () => void;
+    }
+    let hudMode: HudMode = "compact";
+    let vrMenuOpen = false; // true while the HUD is expanded to the full menu
+    let hudShown = false;
+    let hudPointing = false;
+    let hudHoverId: string | null = null;
+    let hudLastSig = "";
+    let hudLastDrawMs = 0;
+    let hudInit = false;
+    let hudFollowing = false;
+    let hudButtons: VrMenuButton[] = [];
+    let hudRegionW: number = HUD_REGIONS.compact.w;
+    let hudRegionH: number = HUD_REGIONS.compact.h;
+
+    const menuCanvas = document.createElement("canvas");
+    menuCanvas.width = HUD_PX_W;
+    menuCanvas.height = HUD_PX_H;
+    const menuCtx = menuCanvas.getContext("2d");
+    const menuTexture = new THREE.CanvasTexture(menuCanvas);
+    menuTexture.colorSpace = THREE.SRGBColorSpace;
+    const hudGeo = new THREE.PlaneGeometry(1, 1);
+    hudGeo.translate(0.5, -0.5, 0); // origin = top-left corner, so scaling keeps the top edge fixed
+    const menuMesh = new THREE.Mesh(
+      hudGeo,
+      new THREE.MeshBasicMaterial({
+        map: menuTexture,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        fog: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    menuMesh.renderOrder = 1000;
+    const hudPivot = new THREE.Group();
+    hudPivot.name = "AURA_VR_HUD";
+    hudPivot.visible = false;
+    hudPivot.add(menuMesh);
+    cameraRig.add(hudPivot);
+
+    const laserGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -3),
+    ]);
+    const makeLaser = () => {
+      const l = new THREE.Line(
+        laserGeo,
+        new THREE.LineBasicMaterial({
+          color: 0x22d3ee,
+          transparent: true,
+          opacity: 0.95,
+          depthTest: false,
+          fog: false,
+        }),
+      );
+      l.renderOrder = 1001;
+      l.visible = false;
+      l.frustumCulled = false;
+      return l;
+    };
+    const laser0 = makeLaser();
+    const laser1 = makeLaser();
+    controller0.add(laser0);
+    controller1.add(laser1);
+
+    const menuRaycaster = new THREE.Raycaster();
+    const _mO = new THREE.Vector3();
+    const _mD = new THREE.Vector3();
+    const _mHead = new THREE.Vector3();
+    const _mTarget = new THREE.Vector3();
+    const _mTmp = new THREE.Vector3();
+    const _hudWorld = new THREE.Vector3();
+
+    const applyHudRegion = () => {
+      const r = HUD_REGIONS[hudMode];
+      hudRegionW = r.w;
+      hudRegionH = r.h;
+      menuTexture.repeat.set(r.w / HUD_PX_W, r.h / HUD_PX_H);
+      menuTexture.offset.set(0, 1 - r.h / HUD_PX_H);
+      const wM = r.w * r.ppm;
+      const hM = r.h * r.ppm;
+      menuMesh.scale.set(wM, hM, 1);
+      menuMesh.position.set(-wM / 2, hM / 2, 0); // centre the panel on the pivot
+    };
+
+    const goToTruck = () => {
+      if (!siteAnalysis || !truckRig) return;
+      const us = siteAnalysis.unitScale;
+      const cabX = truckPos.x + Math.sin(truckYaw) * 2.5 * us;
+      const cabZ = truckPos.z + Math.cos(truckYaw) * 2.5 * us;
+      const px = cabX + Math.cos(truckYaw) * 3.2 * us;
+      const pz = cabZ - Math.sin(truckYaw) * 3.2 * us;
+      const py = sampleSurfaceY(px, pz, raycastTargets.walkableSurfaceTargets, truckPos.y, truckPos.y + 1.0 * us);
+      playerPos.set(px, py, pz);
+      playerYaw = Math.atan2(-(cabX - px), -(cabZ - pz));
+      vrYawOffset = playerYaw;
+      playerPitch = -0.05;
+      playerVelY = 0;
+      playerGrounded = true;
+      lastGroundRayX = Number.NaN;
+      lastGroundRayZ = Number.NaN;
+      if (controlModeRef.current !== "first_person") onControlModeChangeRef.current("first_person");
+      notify("Вы у пожарной машины · левый курок (E) — сесть в кабину");
+    };
+
+    const buildHudButtons = (): VrMenuButton[] => {
+      const out: VrMenuButton[] = [];
+      const pad = 24;
+      const gap = 12;
+      type Item = Omit<VrMenuButton, "x" | "y" | "w" | "h">;
+      const row = (y: number, h: number, items: Item[], cols = items.length) => {
+        const w = (HUD_PX_W - pad * 2 - gap * (cols - 1)) / cols;
+        items.forEach((it, i) => out.push({ ...it, x: pad + i * (w + gap), y, w, h }));
+      };
+      const sirenItem: Item = {
+        id: "siren",
+        label: "Сирена",
+        active: () => sirenActiveRef.current,
+        onClick: () => onToggleSirenRef.current(),
+      };
+      const mchsItem: Item = {
+        id: "mchs",
+        label: "МЧС",
+        active: () => mchsActiveRef.current,
+        onClick: () => {
+          if (onToggleMchsRef.current) onToggleMchsRef.current();
+          else onActivateMchsRef.current?.();
+        },
+      };
+
+      if (hudMode === "hidden") {
+        out.push({
+          id: "hud:show",
+          label: "HUD ▸",
+          x: 0,
+          y: 0,
+          w: 232,
+          h: 64,
+          active: () => false,
+          onClick: () => closeVrMenu(),
+        });
+        return out;
+      }
+
+      if (hudMode === "compact") {
+        row(
+          150,
+          42,
+          [
+            { id: "hud:menu", label: "Меню ▲", active: () => false, onClick: () => openVrMenu() },
+            sirenItem,
+            mchsItem,
+            { id: "hud:hide", label: "Скрыть HUD", active: () => false, onClick: () => hideHud() },
+          ],
+          4,
+        );
+        return out;
+      }
+
+      // ---- full menu ----
+      out.push({
+        id: "hud:collapse",
+        label: "Свернуть ▼",
+        x: 690,
+        y: 16,
+        w: 170,
+        h: 46,
+        active: () => false,
+        onClick: () => closeVrMenu(),
+      });
+      out.push({
+        id: "hud:hide",
+        label: "Скрыть",
+        x: 872,
+        y: 16,
+        w: 128,
+        h: 46,
+        active: () => false,
+        onClick: () => hideHud(),
+      });
+
+      const jumpZone = (z: SiteZoneId) => {
+        if (onJumpZoneRef.current) onJumpZoneRef.current(z);
+        else applyZoneCamera(z, true);
+        // Modal.handleJumpZone may switch to orbit; keep walking mode inside the headset
+        onControlModeChangeRef.current("first_person");
+        closeVrMenu();
+      };
+      const sprayToggle = (kind: "water" | "foam") => {
+        hoseUnlockedFromTruck = true;
+        onActivateMchsRef.current?.();
+        if (controlModeRef.current === "fire_truck") {
+          onWaterSprayChangeRef.current?.(!waterSprayManualRef.current);
+          return;
+        }
+        if (kind === "water") {
+          onFoamSprayChangeRef.current?.(false);
+          onHeldToolChangeRef.current("hose");
+          onWaterSprayChangeRef.current?.(!waterSprayManualRef.current);
+        } else {
+          onWaterSprayChangeRef.current?.(false);
+          onHeldToolChangeRef.current("extinguisher");
+          onFoamSprayChangeRef.current?.(!foamSprayManualRef.current);
+        }
+        if (controlModeRef.current === "orbit") onControlModeChangeRef.current("first_person");
+      };
+
+      row(
+        118,
+        62,
+        VR_MENU_SCENARIOS.map((id) => ({
+          id: `sc:${id}`,
+          label: SCENARIO_LABELS[id],
+          active: () => scenarioIdRef.current === id,
+          onClick: () => {
+            onSelectScenarioRef.current?.(id);
+            closeVrMenu();
+          },
+        })),
+      );
+      const zoneItem = (z: SiteZoneId): Item => ({
+        id: `zone:${z}`,
+        label: SITE_ZONE_LABELS[z],
+        active: () => activeZoneRef.current === z,
+        onClick: () => jumpZone(z),
+      });
+      row(236, 62, VR_MENU_ZONES.slice(0, 4).map(zoneItem), 4);
+      row(310, 62, VR_MENU_ZONES.slice(4).map(zoneItem), 4);
+
+      row(
+        428,
+        62,
+        [
+          sirenItem,
+          mchsItem,
+          ...VR_MENU_TOOLS.map(
+            (t): Item => ({
+              id: `tool:${t.id}`,
+              label: t.label,
+              active: () => heldToolRef.current === t.id,
+              onClick: () => {
+                onHeldToolChangeRef.current(t.id);
+                if (t.id !== "dosimeter") onActivateMchsRef.current?.();
+              },
+            }),
+          ),
+        ],
+        5,
+      );
+      row(
+        502,
+        62,
+        [
+          {
+            id: "water",
+            label: "Вода",
+            active: () => waterSprayManualRef.current,
+            onClick: () => sprayToggle("water"),
+          },
+          {
+            id: "foam",
+            label: "Пена",
+            active: () => foamSprayManualRef.current,
+            onClick: () => sprayToggle("foam"),
+          },
+          {
+            id: "section",
+            label: "Разрез",
+            active: () => sectionModeRef.current !== "off",
+            onClick: () => onToggleSectionRef.current?.(),
+          },
+          {
+            id: "truck",
+            label: "К машине",
+            active: () => false,
+            onClick: () => {
+              goToTruck();
+              closeVrMenu();
+            },
+          },
+          {
+            id: "reset",
+            label: "Сброс",
+            active: () => false,
+            onClick: () => {
+              onResetScenarioRef.current?.();
+              closeVrMenu();
+            },
+          },
+        ],
+        5,
+      );
+      row(
+        582,
+        56,
+        [
+          {
+            id: "rescue",
+            label: "Выбраться (застряли)",
+            active: () => false,
+            onClick: () => {
+              rescuePlayer("manual");
+              closeVrMenu();
+            },
+          },
+          {
+            id: "mirror",
+            label: "Трансляция на ПК",
+            active: () => mirrorEnabled,
+            onClick: () => {
+              mirrorEnabled = !mirrorEnabled;
+              setMirrorVisible(mirrorEnabled);
+            },
+          },
+          { id: "close", label: "Свернуть HUD", active: () => false, onClick: () => closeVrMenu() },
+        ],
+        3,
+      );
+      return out;
+    };
+
+    const hudNoticeText = (): string => {
+      if (latestVrNotice && performance.now() - latestVrNoticeAt < 9000) return latestVrNotice;
+      return latestHudSnapshot?.contextActionLabel ?? "";
+    };
+
+    const hudStats = () => {
+      const snap = latestHudSnapshot;
+      const cls = snap?.dosimeter.zoneClassification ?? "normal";
+      const dose = snap?.dosimeter.doseRateMicroSvH ?? 0.14;
+      const doseText = dose >= 1000 ? `${(dose / 1000).toFixed(2)} мЗв/ч` : `${dose.toFixed(2)} мкЗв/ч`;
+      const tool = snap?.heldTool ?? heldToolRef.current;
+      const hose =
+        snap && tool === "hose" && snap.hoseConnected ? ` ${snap.hoseLengthMeters} м` : "";
+      return {
+        cls,
+        color: ZONE_COLORS[cls] ?? "#10b981",
+        status: ZONE_STATUS[cls] ?? "НОРМА",
+        doseText,
+        wind: `Ветер ${Math.round(windDirRef.current)}° · ${windSpeedRef.current} м/с`,
+        fire: snap
+          ? `Тушение ${snap.extinguishProgressPct}% · очагов ${snap.activeFires}`
+          : "Тушение —",
+        evac: snap ? `Эвакуация ${snap.evacuatedNpcs}/${snap.totalNpcs}` : "Эвакуация —",
+        tool: `${TOOL_LABELS[tool]}${hose}`,
+        siren: sirenActiveRef.current ? "Сирена ВКЛ" : "Сирена выкл",
+        hint: hudNoticeText(),
+      };
+    };
+
+    const drawHud = () => {
+      const ctx = menuCtx;
+      if (!ctx) return;
+      const W = HUD_PX_W;
+      const H = HUD_PX_H;
+      const st = hudStats();
+      const rr = (x: number, y: number, w: number, h: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      };
+      const label = (text: string, cx: number, cy: number, maxW: number, color: string) => {
+        ctx.fillStyle = color;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = "bold 23px sans-serif";
+        if (ctx.measureText(text).width <= maxW) {
+          ctx.fillText(text, cx, cy);
+          return;
+        }
+        ctx.font = "bold 19px sans-serif";
+        if (ctx.measureText(text).width <= maxW || !text.includes(" ")) {
+          ctx.fillText(text, cx, cy, maxW);
+          return;
+        }
+        const words = text.split(" ");
+        let best = 1;
+        let bestDiff = Number.POSITIVE_INFINITY;
+        for (let i = 1; i < words.length; i++) {
+          const a = words.slice(0, i).join(" ").length;
+          const b = words.slice(i).join(" ").length;
+          if (Math.abs(a - b) < bestDiff) {
+            bestDiff = Math.abs(a - b);
+            best = i;
+          }
+        }
+        ctx.fillText(words.slice(0, best).join(" "), cx, cy - 12, maxW);
+        ctx.fillText(words.slice(best).join(" "), cx, cy + 12, maxW);
+      };
+      const drawButtons = () => {
+        for (const b of hudButtons) {
+          const hov = b.id === hudHoverId;
+          const act = b.active();
+          rr(b.x, b.y, b.w, b.h, 14);
+          ctx.fillStyle = hov ? "#0e7490" : act ? "#155e75" : "#1e293b";
+          ctx.fill();
+          ctx.lineWidth = act ? 3.5 : 1.5;
+          ctx.strokeStyle = hov ? "#67e8f9" : act ? "#22d3ee" : "#475569";
+          ctx.stroke();
+          label(b.label, b.x + b.w / 2, b.y + b.h / 2, b.w - 16, act || hov ? "#ecfeff" : "#cbd5e1");
+        }
+      };
+
+      ctx.clearRect(0, 0, W, H);
+
+      if (hudMode === "hidden") {
+        rr(2, 2, 228, 60, 16);
+        ctx.fillStyle = "rgba(8,14,26,0.9)";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = st.color;
+        ctx.stroke();
+        drawButtons();
+        menuTexture.needsUpdate = true;
+        return;
+      }
+
+      const regionH = hudMode === "compact" ? 204 : H;
+      rr(4, 4, W - 8, regionH - 8, hudMode === "compact" ? 24 : 28);
+      ctx.fillStyle = hudMode === "compact" ? "rgba(8,14,26,0.9)" : "rgba(8,14,26,0.95)";
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = hudMode === "compact" ? st.color : "rgba(34,211,238,0.75)";
+      ctx.stroke();
+      ctx.textBaseline = "middle";
+
+      if (hudMode === "compact") {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#64748b";
+        ctx.font = "bold 14px sans-serif";
+        ctx.fillText("ДОЗА", 28, 24);
+        ctx.fillStyle = st.color;
+        ctx.font = "bold 40px sans-serif";
+        ctx.fillText(st.doseText, 28, 62);
+        const doseW = ctx.measureText(st.doseText).width;
+        ctx.font = "bold 18px sans-serif";
+        const chipW = ctx.measureText(st.status).width + 28;
+        rr(28 + doseW + 18, 44, chipW, 34, 10);
+        ctx.fillStyle = `${st.color}33`;
+        ctx.fill();
+        ctx.fillStyle = st.color;
+        ctx.fillText(st.status, 28 + doseW + 32, 62);
+
+        ctx.textAlign = "right";
+        ctx.font = "20px sans-serif";
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(st.wind, W - 28, 38);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(st.fire, W - 28, 68);
+
+        ctx.textAlign = "left";
+        ctx.font = "19px sans-serif";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(`${st.tool}  ·  ${st.evac}  ·  ${st.siren}`, 28, 104, W - 56);
+        ctx.font = "18px sans-serif";
+        ctx.fillStyle = "#fbbf24";
+        ctx.fillText(st.hint, 28, 130, W - 56);
+        drawButtons();
+        menuTexture.needsUpdate = true;
+        return;
+      }
+
+      // ---- full menu ----
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "bold 34px sans-serif";
+      ctx.fillText("AURA · VR-меню", 30, 40);
+      ctx.fillStyle = st.color;
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText(`${st.doseText} · ${st.status}`, 30, 78, 320);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "16px sans-serif";
+      ctx.fillText(`${st.wind} · ${st.fire} · ${st.evac}`, 330, 78, 360);
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "bold 18px sans-serif";
+      ctx.fillText("СЦЕНАРИИ", 30, 104);
+      ctx.fillText("ЛОКАЦИИ", 30, 218);
+      ctx.fillText("УПРАВЛЕНИЕ", 30, 410);
+      drawButtons();
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "17px sans-serif";
+      ctx.fillText(
+        "Левый курок — действие (E) · Правый курок — струя · Грип (зажать) — телепорт",
+        W / 2,
+        674,
+      );
+      ctx.fillText("Кнопка меню — свернуть/развернуть · Указывайте лучом, нажмите курок", W / 2, 704);
+      menuTexture.needsUpdate = true;
+    };
+
+    const setHudMode = (mode: HudMode) => {
+      hudMode = mode;
+      vrMenuOpen = mode === "full";
+      hudInit = false; // re-place in front of the player
+      hudFollowing = false;
+      applyHudRegion();
+      hudButtons = buildHudButtons();
+      hudLastSig = "";
+      hudHoverId = null;
+      if (mode !== "full") {
+        laser0.visible = false;
+        laser1.visible = false;
+      }
+    };
+    const openVrMenu = () => {
+      if (!renderer.xr.isPresenting) return;
+      setHudMode("full");
+    };
+    const closeVrMenu = () => setHudMode("compact");
+    const hideHud = () => setHudMode("hidden");
+    const showVrHud = () => {
+      hudShown = true;
+      hudPivot.visible = true;
+      setHudMode("compact");
+    };
+    const hideVrHud = () => {
+      hudShown = false;
+      hudPivot.visible = false;
+      hudPointing = false;
+      hudHoverId = null;
+      vrMenuOpen = false;
+      laser0.visible = false;
+      laser1.visible = false;
+    };
+
+    const placeHud = (dtSec: number) => {
+      const xrCam = renderer.xr.getCamera();
+      xrCam.getWorldPosition(_mHead);
+      if (_mHead.lengthSq() === 0) return;
+      xrCam.getWorldDirection(_mD);
+      _mD.y = 0;
+      if (_mD.lengthSq() < 1e-6) _mD.set(0, 0, -1);
+      _mD.normalize();
+      const k = cameraRig.scale.x || 1;
+      const dist = (hudMode === "full" ? 1.5 : 1.25) * k;
+      const vOff = (hudMode === "full" ? -0.05 : hudMode === "compact" ? -0.5 : -0.42) * k;
+      _mTarget.copy(_mHead).addScaledVector(_mD, dist);
+      _mTarget.y = _mHead.y + vOff;
+      if (!hudInit) {
+        _hudWorld.copy(_mTarget);
+        hudInit = true;
+        hudFollowing = false;
+      } else {
+        // Lazy follow: stay put while the player looks around / points at the HUD, glide back when it drifts away
+        _mTmp.copy(_hudWorld).sub(_mHead);
+        _mTmp.y = 0;
+        const horiz = _mTmp.length();
+        if (horiz > 1e-6) _mTmp.divideScalar(horiz);
+        else _mTmp.copy(_mD);
+        const ang = Math.acos(Math.min(1, Math.max(-1, _mTmp.dot(_mD))));
+        if (!hudPointing) {
+          if (ang > 0.6 || Math.abs(horiz - dist) > 0.5 * k) hudFollowing = true;
+          else if (ang < 0.08 && Math.abs(horiz - dist) < 0.05 * k) hudFollowing = false;
+        }
+        if (hudFollowing && !hudPointing) {
+          _hudWorld.lerp(_mTarget, 1 - Math.exp(-dtSec * 3));
+        }
+        _hudWorld.y += (_mTarget.y - _hudWorld.y) * (1 - Math.exp(-dtSec * 2));
+      }
+      hudPivot.position.copy(cameraRig.worldToLocal(_mTmp.copy(_hudWorld)));
+      hudPivot.lookAt(_mHead.x, _hudWorld.y, _mHead.z);
+    };
+
+    const updateVrMenu = (dtSec: number, sel0Edge: boolean, sel1Edge: boolean) => {
+      if (!hudShown) return;
+      placeHud(dtSec);
+      let hover: string | null = null;
+      let pointing = false;
+      let clickedNow = false;
+      const k = cameraRig.scale.x || 1;
+      const ctrls: [THREE.Object3D, THREE.Line, boolean][] = [
+        [controller0, laser0, sel0Edge],
+        [controller1, laser1, sel1Edge],
+      ];
+      for (const [ctrl, laser, clicked] of ctrls) {
+        ctrl.getWorldPosition(_mO);
+        ctrl.getWorldDirection(_mD).negate();
+        menuRaycaster.set(_mO, _mD);
+        const hit = menuRaycaster.intersectObject(menuMesh, false)[0];
+        if (hit && hit.uv && hit.distance / k < 4) {
+          pointing = true;
+          laser.visible = true;
+          laser.scale.z = Math.max(0.05, hit.distance / k / 3);
+          const px = hit.uv.x * hudRegionW;
+          const py = (1 - hit.uv.y) * hudRegionH;
+          const btn = hudButtons.find(
+            (b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h,
+          );
+          if (btn) {
+            hover = btn.id;
+            if (clicked) {
+              clickedNow = true;
+              btn.onClick();
+              hudPointing = pointing;
+              return;
+            }
+          }
+        } else {
+          laser.visible = hudMode === "full";
+          laser.scale.z = 1;
+        }
+      }
+      hudPointing = pointing;
+      const hoverChanged = hover !== hudHoverId;
+      hudHoverId = hover;
+      const st = latestHudSnapshot;
+      const sig = [
+        hudMode,
+        hover,
+        scenarioIdRef.current,
+        activeZoneRef.current,
+        sirenActiveRef.current,
+        mchsActiveRef.current,
+        heldToolRef.current,
+        waterSprayManualRef.current,
+        foamSprayManualRef.current,
+        sectionModeRef.current,
+        mirrorEnabled,
+        st ? st.dosimeter.doseRateMicroSvH.toFixed(2) : "",
+        st?.dosimeter.zoneClassification,
+        st?.extinguishProgressPct,
+        st?.activeFires,
+        st?.evacuatedNpcs,
+        st?.hoseLengthMeters,
+        st?.hoseConnected,
+        Math.round(windDirRef.current),
+        windSpeedRef.current,
+        hudNoticeText(),
+      ].join("|");
+      const now = performance.now();
+      if (sig !== hudLastSig && (hoverChanged || clickedNow || now - hudLastDrawMs > 200)) {
+        hudLastSig = sig;
+        hudLastDrawMs = now;
+        drawHud();
+      }
+    };
+
+    // --- Teleport: hold a grip, aim the arc, release to jump ---
+    let teleportHand: "left" | "right" | null = null;
+    let teleportValid = false;
+    let teleportSuppress = false;
+    let teleportFrame = 0;
+    const teleportTarget = new THREE.Vector3();
+    const TELE_STEPS = 40;
+    const teleArcPositions = new Float32Array((TELE_STEPS + 1) * 3);
+    const teleArcGeo = new THREE.BufferGeometry();
+    teleArcGeo.setAttribute("position", new THREE.BufferAttribute(teleArcPositions, 3));
+    const teleArcMat = new THREE.LineBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+      fog: false,
+    });
+    const teleArc = new THREE.Line(teleArcGeo, teleArcMat);
+    teleArc.frustumCulled = false;
+    teleArc.renderOrder = 1002;
+    teleArc.visible = false;
+    scene.add(teleArc);
+    const teleMarkerMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+    const teleMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.3, 0.46, 40).rotateX(-Math.PI / 2),
+      teleMarkerMat,
+    );
+    teleMarker.renderOrder = 1002;
+    teleMarker.visible = false;
+    scene.add(teleMarker);
+    const _tpO = new THREE.Vector3();
+    const _tpD = new THREE.Vector3();
+
+    const hideTeleportAim = () => {
+      teleArc.visible = false;
+      teleMarker.visible = false;
+      teleportValid = false;
+    };
+
+    const updateTeleportAim = (ctrl: THREE.Object3D, us: number) => {
+      ctrl.getWorldPosition(_tpO);
+      ctrl.getWorldDirection(_tpD).negate();
+      const v0 = 16 * us;
+      const grav = 9.8 * us;
+      const stepT = 0.075;
+      const feetY = playerPos.y;
+      let endIdx = TELE_STEPS;
+      let landed = false;
+      let lx = _tpO.x;
+      let lz = _tpO.z;
+      for (let i = 0; i <= TELE_STEPS; i++) {
+        const t = i * stepT;
+        const px = _tpO.x + _tpD.x * v0 * t;
+        const py = _tpO.y + _tpD.y * v0 * t - 0.5 * grav * t * t;
+        const pz = _tpO.z + _tpD.z * v0 * t;
+        teleArcPositions[i * 3] = px;
+        teleArcPositions[i * 3 + 1] = py;
+        teleArcPositions[i * 3 + 2] = pz;
+        lx = px;
+        lz = pz;
+        endIdx = i;
+        if (i > 0 && py <= feetY) {
+          landed = true;
+          break;
+        }
+      }
+      for (let j = endIdx + 1; j <= TELE_STEPS; j++) {
+        teleArcPositions[j * 3] = teleArcPositions[endIdx * 3]!;
+        teleArcPositions[j * 3 + 1] = teleArcPositions[endIdx * 3 + 1]!;
+        teleArcPositions[j * 3 + 2] = teleArcPositions[endIdx * 3 + 2]!;
+      }
+      (teleArcGeo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      teleArcGeo.setDrawRange(0, endIdx + 1);
+
+      let valid = false;
+      let ty = feetY;
+      const tooFar = Math.hypot(lx - playerPos.x, lz - playerPos.z) > 45 * us;
+      if (landed && !tooFar) {
+        const floors = castFloorsAt(lx, lz, feetY + 8 * us, feetY - 8 * us, us).sort(
+          (a, b) => Math.abs(a - feetY) - Math.abs(b - feetY),
+        );
+        for (const fy of floors) {
+          if (probeStandingSpot(lx, fy, lz, us) !== null) {
+            valid = true;
+            ty = fy;
+            break;
+          }
+        }
+      }
+      teleportValid = valid;
+      if (valid) teleportTarget.set(lx, ty, lz);
+      const col = valid ? 0x34d399 : 0xf87171;
+      teleArcMat.color.setHex(col);
+      teleMarkerMat.color.setHex(col);
+      teleMarker.position.set(lx, valid ? ty + 0.02 * us : feetY + 0.02 * us, lz);
+      teleMarker.scale.setScalar(us);
+      teleArc.visible = true;
+      teleMarker.visible = landed;
+    };
+
+    const doTeleport = () => {
+      playerPos.copy(teleportTarget);
+      playerVelY = 0;
+      playerGrounded = true;
+      wasAirborne = false;
+      lastGroundRayX = Number.NaN;
+      lastGroundRayZ = Number.NaN;
+      hideTeleportAim();
+    };
+
+    /** Teleports the player out of a pit / geometry to the most recent remembered safe standing spot. */
+    const rescuePlayer = (reason: "manual" | "stuck" | "clipped" | "void" | "vr") => {
+      if (!siteAnalysis) return;
+      const s = siteAnalysis.unitScale;
+      let target: SafeSpot | null = null;
+      let targetIdx = -1;
+      // 1) newest remembered spot clearly above us (we are in a pit)
+      for (let i = safeSpots.length - 1; i >= 0; i--) {
+        if (safeSpots[i]!.y >= playerPos.y + 1.5 * s) {
+          target = safeSpots[i]!;
+          targetIdx = i;
+          break;
+        }
+      }
+      // 2) otherwise newest spot at least 3 m away from here
+      if (!target) {
+        for (let i = safeSpots.length - 1; i >= 0; i--) {
+          const sp = safeSpots[i]!;
+          if ((sp.x - playerPos.x) ** 2 + (sp.z - playerPos.z) ** 2 > (3 * s) ** 2) {
+            target = sp;
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+      // 3) otherwise the oldest one we have
+      if (!target && safeSpots.length > 0) {
+        target = safeSpots[0]!;
+        targetIdx = 0;
+      }
+
+      if (target) {
+        playerPos.set(target.x, target.y, target.z);
+        safeSpots.length = targetIdx + 1; // forget spots recorded after it (they lead back into the pit)
+      } else {
+        applyZoneCamera("center_plaza", true);
+      }
+      playerVelY = 0;
+      playerGrounded = true;
+      wasAirborne = false;
+      pitLock = false;
+      headBlocked = false;
+      headBlockedTimer = 0;
+      stuckTime = 0;
+      stuckRefX = Number.NaN;
+      lastGroundRayX = Number.NaN;
+      lastGroundRayZ = Number.NaN;
+      rescueCooldownUntil = performance.now() + 2000;
+      notify(
+        reason === "manual" || reason === "vr"
+          ? "Вы перенесены на безопасное место"
+          : "Вы застряли — возвращены на безопасное место",
+      );
+    };
+
     const applyZoneCamera = (zone: SiteZoneId, teleportWalkPlayer = false) => {
       if (!siteAnalysis) return;
       const s = siteAnalysis.unitScale;
@@ -1041,18 +2629,31 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       if (scenarioGroup) scenarioGroup.visible = activeSceneMode === "genplan";
       if (cutawayRoot) cutawayRoot.visible = activeSceneMode === "cutaway";
 
-      scene.fog = new THREE.FogExp2(0x0c1422, activeSceneMode === "cutaway" ? 0.015 : 0.036);
+      scene.fog = vrBrightLook
+        ? null
+        : new THREE.FogExp2(0x0c1422, activeSceneMode === "cutaway" ? 0.015 : 0.036);
 
       if (teleportWalkPlayer && activeSceneMode === "genplan") {
-        const wp = preset.walkPosition;
-        const safeY = sampleSurfaceY(
-          wp.x,
-          wp.z,
-          raycastTargets.walkableSurfaceTargets,
-          wp.y,
-          wp.y + 0.9 * s,
-        );
-        playerPos.set(wp.x, safeY, wp.z);
+        const presetWp = preset.walkPosition;
+        const found = findZoneSpawn(zone, {
+          x: presetWp.x,
+          y: presetWp.y,
+          z: presetWp.z,
+          yaw: presetWp.yaw,
+        });
+        if (found) {
+          playerPos.set(found.x, found.y, found.z);
+        } else {
+          const safeY = sampleSurfaceY(
+            presetWp.x,
+            presetWp.z,
+            raycastTargets.walkableSurfaceTargets,
+            presetWp.y,
+            presetWp.y + 0.9 * s,
+          );
+          playerPos.set(presetWp.x, safeY, presetWp.z);
+        }
+        const wp = { yaw: found ? found.yaw : presetWp.yaw };
         playerYaw = wp.yaw;
         vrYawOffset = wp.yaw;
         playerPitch = -0.05;
@@ -1253,14 +2854,15 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       }
 
       // 4. Fire Truck (Real GLB AC-40 extracted from assembly.glb with procedural rig fallback)
+      // The AC-40 always starts at the fire depot (CAD 201), regardless of the scenario
       const truckY = sampleSurfaceY(
-        def.fireTruckSpawn.x,
-        def.fireTruckSpawn.z,
+        FIRE_DEPOT_TRUCK_SPAWN.x,
+        FIRE_DEPOT_TRUCK_SPAWN.z,
         raycastTargets.groundTargets,
         g,
       );
-      truckPos.set(def.fireTruckSpawn.x, truckY, def.fireTruckSpawn.z);
-      truckYaw = def.fireTruckYaw;
+      truckPos.set(FIRE_DEPOT_TRUCK_SPAWN.x, truckY, FIRE_DEPOT_TRUCK_SPAWN.z);
+      truckYaw = FIRE_DEPOT_TRUCK_SPAWN.yaw;
       truckSpeedUnits = 0;
 
       truckRig = createFireTruckRig(s, fireTruckTemplate);
@@ -1339,6 +2941,13 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         activeXrSession.removeEventListener("inputsourceschange", onXrInputSourcesChange);
       }
       activeXrSession = null;
+      applyVrLook(false);
+      hideVrHud();
+      hideTeleportAim();
+      applyVrPointScale(false);
+      setMirrorVisible(false);
+      if (truckRig && truckXrayOn) setTruckXray(truckRig.group, false);
+      truckXrayOn = false;
       vrTransitionInProgress = false;
       xrSessionVisible = true;
       vrFirstFrameLogged = false;
@@ -1347,11 +2956,14 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       ctrl1Select = false;
       ctrl0Squeeze = false;
       ctrl1Squeeze = false;
-      prevVrBtnA = false;
       prevVrLeftTrigger = false;
-      prevVrBtnB = false;
-      prevVrGrip = false;
+      prevVrRightTrigger = false;
+      prevVrMenuBtn = false;
       prevVrJump = false;
+      prevMenuSel0 = false;
+      prevMenuSel1 = false;
+      vrBothGripsFired = false;
+      vrBothGripsTimer = 0;
 
       camera.near = 0.0008;
       camera.far = 250;
@@ -1365,7 +2977,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       applyZoneCamera(activeZoneRef.current, false);
       handleResize();
       hudEmitAccum = 1.0;
-      onVrStatusNoticeRef.current(null);
+      notify(null);
       if (!contextLost) {
         if (isSoftwareGl) {
           renderer.setAnimationLoop(null);
@@ -1385,6 +2997,14 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         throw new Error("WebGL context is lost before makeXRCompatible");
       }
       if (typeof ctx.makeXRCompatible !== "function") {
+        return;
+      }
+      const attrs = ctx.getContextAttributes?.() as
+        | (WebGLContextAttributes & { xrCompatible?: boolean })
+        | null
+        | undefined;
+      if (attrs?.xrCompatible) {
+        console.info("[AURA-VR] GL context already xrCompatible — skipping makeXRCompatible()");
         return;
       }
       let timer: number | null = null;
@@ -1433,19 +3053,36 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
       });
 
       if (contextLost || (glCtx.isContextLost && glCtx.isContextLost())) {
-        onVrStatusNoticeRef.current("Ожидание восстановления WebGL-контекста перед запуском VR");
+        notify("Ожидание восстановления WebGL-контекста перед запуском VR");
         return;
       }
 
       if (!window.isSecureContext) {
-        onVrStatusNoticeRef.current(
+        notify(
           "Для WebXR требуется HTTPS (откройте https://<IP-хоста>:3000 в браузере)",
         );
         return;
       }
 
+      // Electron's own Chromium has no WebXR: hand the session over to Chrome/Edge app window right away
+      const handOffToBrowser = (): boolean => {
+        if (!isElectronEnv) return false;
+        const bridge = (
+          window as unknown as {
+            __AURA_ELECTRON__?: { openExternalVr?: () => Promise<boolean> };
+          }
+        ).__AURA_ELECTRON__;
+        if (typeof bridge?.openExternalVr !== "function") return false;
+        bridge.openExternalVr().catch(() => {});
+        notify(
+          "Открыто окно Chrome/Edge с приложением (встроенный Electron не поддерживает VR). Откройте там сцену и нажмите «Войти в VR».",
+        );
+        return true;
+      };
+
       if (!("xr" in navigator) || !navigator.xr) {
-        onVrStatusNoticeRef.current(
+        if (handOffToBrowser()) return;
+        notify(
           isElectronEnv
             ? "WebXR недоступен во встроенном движке Electron. Откройте сцену в Chrome или Edge с запущенным SteamVR."
             : "WebXR не поддерживается этим браузером (используйте Chrome или Edge)",
@@ -1460,7 +3097,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         vrSupported = supported;
         console.info(`[AURA-VR] isSessionSupported("immersive-vr") => ${supported}`);
         if (!supported) {
-          onVrStatusNoticeRef.current(
+          if (handOffToBrowser()) return;
+          notify(
             isElectronEnv
               ? "В Electron (.exe) не обнаружен OpenXR/SteamVR-рантайм (стандартный движок Electron собран без OpenXR). Нажмите «Открыть в браузере для VR» или проверьте SteamVR."
               : "VR-шлем или OpenXR-рантайм не активен (запустите SteamVR, выберите SteamVR как активный OpenXR Runtime и проверьте HTC Vive)",
@@ -1477,7 +3115,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
         console.info("[AURA-VR] Requesting immersive-vr session...");
         pendingSession = await navigator.xr.requestSession("immersive-vr", {
-          optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
+          optionalFeatures: ["local-floor"],
         });
         console.info("[AURA-VR] XRSession created:", {
           visibilityState: pendingSession.visibilityState,
@@ -1524,7 +3162,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
         // Keep XR fill-rate responsive across LAN / wireless headsets and pause shadow map rebuilds during stereo XR
         renderer.shadowMap.autoUpdate = false;
-        renderer.xr.setFramebufferScaleFactor(0.85);
+        renderer.xr.setFramebufferScaleFactor(0.75);
         try {
           renderer.xr.setFoveation(0.5);
         } catch {
@@ -1539,7 +3177,59 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         renderer.setAnimationLoop(animateTick);
 
         console.info("[AURA-VR] Binding XRSession to Three.js WebXRManager...");
-        await renderer.xr.setSession(pendingSession);
+        // Force the classic XRWebGLLayer (baseLayer) path instead of XRProjectionLayer / XRWebGLBinding.
+        // Chrome + SteamVR (OpenXR, HTC Vive) delivers no XR frames with projection layers on some setups,
+        // which shows up as black screen / "page not responding" inside the headset.
+        const xrWin = window as unknown as { XRWebGLBinding?: unknown };
+        const savedXrBinding = xrWin.XRWebGLBinding;
+        try {
+          // Stub (not undefined): Three.js reads XRWebGLBinding.prototype directly. A stub without
+          // createProjectionLayer makes it fall back to the classic XRWebGLLayer path.
+          xrWin.XRWebGLBinding = function XRWebGLBindingStub() {
+            /* intentionally empty */
+          };
+          let rsDesc: PropertyDescriptor | undefined;
+          try {
+            let proto: object | null = Object.getPrototypeOf(pendingSession);
+            while (proto && !rsDesc) {
+              rsDesc = Object.getOwnPropertyDescriptor(proto, "renderState");
+              proto = Object.getPrototypeOf(proto);
+            }
+          } catch (protoErr) {
+            console.warn("[AURA-VR] Could not inspect XRSession prototype:", protoErr);
+          }
+          const sessForState = pendingSession;
+          if (rsDesc?.get) {
+            Object.defineProperty(sessForState, "renderState", {
+              configurable: true,
+              get() {
+                const real = rsDesc.get!.call(sessForState) as XRRenderState;
+                return {
+                  baseLayer: real.baseLayer,
+                  depthNear: real.depthNear,
+                  depthFar: real.depthFar,
+                  inlineVerticalFieldOfView: real.inlineVerticalFieldOfView,
+                  layers: undefined,
+                };
+              },
+            });
+          }
+          await renderer.xr.setSession(pendingSession);
+        } finally {
+          xrWin.XRWebGLBinding = savedXrBinding;
+        }
+        applyVrLook(true);
+        applyVrPointScale(true);
+        setMirrorVisible(mirrorEnabled);
+        showVrHud();
+
+        // Raw probe: proves whether the runtime delivers XR frames at all (independent of Three.js).
+        pendingSession.requestAnimationFrame((_t, frame) => {
+          console.info("[AURA-VR] Raw XR frame probe fired", {
+            hasFrame: Boolean(frame),
+            threeLoopBound: vrFirstFrameLogged,
+          });
+        });
 
         activeXrSession = pendingSession;
         xrSessionVisible = pendingSession.visibilityState !== "hidden";
@@ -1554,9 +3244,33 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           isPresenting: renderer.xr.isPresenting,
           refType,
         });
-        onVrStatusNoticeRef.current(`VR-режим активен (OpenXR · ${refType})`);
+        notify(
+          "VR активен · левый курок — действие (E) · правый курок — струя · грип (зажать) — телепорт · кнопка меню — меню",
+        );
+
+        // Watchdog: if the headset never receives a first frame, end the session cleanly
+        // instead of leaving SteamVR on "page not responding".
+        const watchedSession = activeXrSession;
+        window.setTimeout(() => {
+          if (disposed || activeXrSession !== watchedSession || vrFirstFrameLogged) return;
+          console.error("[AURA-VR] No XR frame within 10s — ending session", {
+            visibilityState: watchedSession?.visibilityState,
+            hasBaseLayer: Boolean(watchedSession?.renderState?.baseLayer),
+            layers: watchedSession?.renderState?.layers?.length ?? 0,
+            glRenderer: (() => {
+              const g = renderer.getContext();
+              const ext = g.getExtension("WEBGL_debug_renderer_info");
+              return ext ? String(g.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "n/a";
+            })(),
+          });
+          notify(
+            "Шлем не получил ни одного кадра. Проверьте, что SteamVR выбран как OpenXR Runtime и браузер использует ту же видеокарту, что и шлем.",
+          );
+          watchedSession?.end().catch(() => {});
+        }, 10000);
       } catch (err) {
         console.error("[AURA-VR] Failed to enter VR:", err);
+        applyVrLook(false);
         if (pendingSession) {
           pendingSession.end().catch(() => {});
           pendingSession = null;
@@ -1574,19 +3288,19 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
         const errName = err instanceof Error ? err.name : "";
         const msg = err instanceof Error ? err.message : String(err ?? "");
         if (/notallowed|security|permission/i.test(`${errName} ${msg}`)) {
-          onVrStatusNoticeRef.current("Доступ к VR запрещён политикой или разрешениями браузера");
+          notify("Доступ к VR запрещён политикой или разрешениями браузера");
         } else if (/notsupported/i.test(`${errName} ${msg}`)) {
-          onVrStatusNoticeRef.current(
+          notify(
             isElectronEnv
               ? "Движок Electron не поддерживает OpenXR-сессию. Используйте Chrome или Edge с запущенным SteamVR."
               : "OpenXR/SteamVR-сессия не поддерживается или шлем отключён (проверьте SteamVR и кабель/Link)",
           );
         } else if (/context|makexrcompatible/i.test(msg)) {
-          onVrStatusNoticeRef.current(
+          notify(
             `GPU/WebGL не смог переключиться в XR-режим (${msg || errName}). Проверьте видеодрайвер и перезагрузите вкладку.`,
           );
         } else {
-          onVrStatusNoticeRef.current(
+          notify(
             `Не удалось запустить VR-сессию (${errName || "XR Error"}${msg ? `: ${msg}` : ""})`,
           );
         }
@@ -1659,6 +3373,9 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
     const animateTick = () => {
       if (disposed || contextLost) return;
+      // While presenting, only render inside a real XRFrame. Stray window-rAF calls have no frame/pose
+      // and would render into the XR framebuffer out of turn.
+      if (renderer.xr.isPresenting && !renderer.xr.getFrame()) return;
       try {
         const now = performance.now();
         const dt = Math.min((now - lastTime) / 1000, 0.05);
@@ -1704,10 +3421,10 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           (ctrl0Hand === "left" && ctrl0Select) || (ctrl1Hand === "left" && ctrl1Select);
         const vrRightSelectEvent =
           (ctrl0Hand !== "left" && ctrl0Select) || (ctrl1Hand !== "left" && ctrl1Select);
-        let vrSqueeze = ctrl0Squeeze || ctrl1Squeeze;
-        let vrBtnA = false;
-        let vrBtnB = false;
+        let vrMenuBtn = false;
         let vrJumpPressed = false;
+        let vrLeftGrip = ctrl0Hand === "left" ? ctrl0Squeeze : ctrl1Squeeze;
+        let vrRightGrip = ctrl0Hand === "left" ? ctrl1Squeeze : ctrl0Squeeze;
 
         if (isVrPresenting && siteAnalysis && xrSessionVisible) {
           cameraRig.scale.setScalar(siteAnalysis.unitScale);
@@ -1724,6 +3441,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
               const rawPadX = gp.axes[0] ?? 0;
               const rawPadY = gp.axes[1] ?? 0;
               const useThumbstick = rawStickX !== undefined && rawStickY !== undefined;
+              const hasThumbstick = gp.axes.length >= 4;
               const primaryX =
                 useThumbstick && Math.abs(rawStickX) > 0.18
                   ? rawStickX
@@ -1739,48 +3457,125 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
               const viveTrackpadCenterClick =
                 Boolean(gp.buttons[2]?.pressed) && Math.hypot(rawPadX, rawPadY) < 0.4;
 
+              // One-time diagnostics so the real button layout of the controller is visible in the console
+              for (let bi = 2; bi < gp.buttons.length; bi++) {
+                if (!gp.buttons[bi]?.pressed) continue;
+                const key = `${isLeft ? "L" : "R"}${bi}`;
+                if (loggedVrButtons.has(key)) continue;
+                loggedVrButtons.add(key);
+                console.info("[AURA-VR] controller button pressed", {
+                  hand: isLeft ? "left" : "right",
+                  index: bi,
+                  axes: gp.axes.length,
+                  buttons: gp.buttons.length,
+                });
+              }
+
               if (isLeft) {
                 vrMoveStrafe = primaryX;
                 vrMoveForward = primaryY;
                 if (gp.buttons[0]?.pressed) vrLeftTrigger = true;
-                if (gp.buttons[1]?.pressed) vrSqueeze = true;
-                if (viveTrackpadCenterClick || gp.buttons[4]?.pressed) vrJumpPressed = true;
-                if (gp.buttons[3]?.pressed || gp.buttons[5]?.pressed) vrBtnB = true;
+                if (gp.buttons[1]?.pressed) vrLeftGrip = true;
               } else {
                 vrTurnAxis = Math.abs(primaryX) > 0.2 ? -primaryX : 0;
                 if (gp.buttons[0]?.pressed) vrGamepadTrigger = true;
-                if (gp.buttons[1]?.pressed) vrSqueeze = true;
-                if (viveTrackpadCenterClick || gp.buttons[3]?.pressed) vrJumpPressed = true;
-                if (gp.buttons[4]?.pressed) vrBtnA = true;
-                if (gp.buttons[5]?.pressed) vrBtnB = true;
+                if (gp.buttons[1]?.pressed) vrRightGrip = true;
+              }
+              if (viveTrackpadCenterClick || (hasThumbstick && gp.buttons[3]?.pressed)) {
+                vrJumpPressed = true;
+              }
+              // Menu: Vive "menu" button (top) / A, B, X, Y on thumbstick controllers
+              const menuIndices = hasThumbstick ? [4, 5] : [3, 4, 5];
+              for (const bi of menuIndices) {
+                if (gp.buttons[bi]?.pressed) vrMenuBtn = true;
               }
             }
           }
-          if ((vrBtnA && !prevVrBtnA) || (vrLeftTrigger && !prevVrLeftTrigger)) {
-            const idx = TOOL_CYCLE.indexOf(heldToolRef.current);
-            const nextTool = TOOL_CYCLE[(idx + 1) % TOOL_CYCLE.length]!;
-            onHeldToolChangeRef.current(nextTool);
-            if (nextTool !== "dosimeter") {
-              onActivateMchsRef.current?.();
-            }
+
+          // Periodically re-scale point-sprite effects (smoke/flames/water) for the metre-based VR view space
+          vrPointScaleAcc += dt;
+          if (vrPointScaleAcc >= 1.0) {
+            vrPointScaleAcc = 0;
+            applyVrPointScale(true);
           }
-          if (vrBtnB && !prevVrBtnB) {
-            onToggleSirenRef.current();
+
+          // --- Menu toggle: dedicated button, or hold both grips ~0.7 s as a fallback ---
+          const bothGrips = vrLeftGrip && vrRightGrip;
+          vrBothGripsTimer = bothGrips ? vrBothGripsTimer + dt : 0;
+          let menuToggle = vrMenuBtn && !prevVrMenuBtn;
+          if (bothGrips && vrBothGripsTimer >= 0.7 && !vrBothGripsFired) {
+            vrBothGripsFired = true;
+            menuToggle = true;
           }
-          if (vrSqueeze && !prevVrGrip) {
+          if (!bothGrips) vrBothGripsFired = false;
+          prevVrMenuBtn = vrMenuBtn;
+          if (menuToggle) {
+            if (vrMenuOpen) closeVrMenu();
+            else openVrMenu();
+          }
+
+          const sel0Edge = ctrl0Select && !prevMenuSel0;
+          const sel1Edge = ctrl1Select && !prevMenuSel1;
+          prevMenuSel0 = ctrl0Select;
+          prevMenuSel1 = ctrl1Select;
+          updateVrMenu(dt, sel0Edge, sel1Edge);
+          const inputBlocked = vrMenuOpen || hudPointing;
+
+          // --- Use / "E": left trigger (or right trigger while no spray tool is held) ---
+          const rightTrigger = vrRightSelectEvent || vrGamepadTrigger;
+          const useLeftEdge = vrLeftTrigger && !prevVrLeftTrigger;
+          const useRightEdge = rightTrigger && !prevVrRightTrigger;
+          if (
+            !inputBlocked &&
+            (useLeftEdge || (useRightEdge && currentTool === "dosimeter" && mode !== "fire_truck"))
+          ) {
             handleContextActionE();
           }
-          if (vrJumpPressed && !prevVrJump && playerGrounded && mode !== "fire_truck") {
+
+          // --- Teleport: hold a grip to aim, release to jump (not inside the truck / while the menu is open) ---
+          const gripHand: "left" | "right" | null = vrRightGrip ? "right" : vrLeftGrip ? "left" : null;
+          if (bothGrips) {
+            teleportSuppress = true;
+            if (teleportHand || teleArc.visible) hideTeleportAim();
+            teleportHand = null;
+          } else if (!gripHand) {
+            teleportSuppress = false;
+          }
+          const canTeleport = !inputBlocked && !teleportSuppress && mode !== "fire_truck";
+          if (canTeleport && gripHand) {
+            teleportHand = gripHand;
+            teleportFrame++;
+            if (teleportFrame % 4 === 1 || !teleArc.visible) {
+              updateTeleportAim(
+                gripHand === "left" ? leftVrCtrl : rightVrCtrl,
+                siteAnalysis.unitScale,
+              );
+            }
+          } else {
+            if (teleportHand && !gripHand && teleportValid && canTeleport) {
+              doTeleport();
+            }
+            if (teleportHand || teleArc.visible) hideTeleportAim();
+            teleportHand = null;
+            teleportFrame = 0;
+          }
+
+          if (
+            vrJumpPressed &&
+            !prevVrJump &&
+            playerGrounded &&
+            mode !== "fire_truck" &&
+            !inputBlocked
+          ) {
             playerVelY = 5.4 * siteAnalysis.unitScale;
             playerGrounded = false;
           }
-          prevVrBtnA = vrBtnA;
           prevVrLeftTrigger = vrLeftTrigger;
-          prevVrBtnB = vrBtnB;
-          prevVrGrip = vrSqueeze;
+          prevVrRightTrigger = rightTrigger;
           prevVrJump = vrJumpPressed;
         }
-        const vrSprayTrigger = xrSessionVisible && (vrRightSelectEvent || vrGamepadTrigger);
+        const vrSprayTrigger =
+          xrSessionVisible && !vrMenuOpen && !hudPointing && (vrRightSelectEvent || vrGamepadTrigger);
 
         if (siteAnalysis && activeSceneMode === "genplan") {
           const s = siteAnalysis.unitScale;
@@ -1864,7 +3659,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
                 eAutoTargetFireId = null;
                 onWaterSprayChangeRef.current?.(false);
                 onFoamSprayChangeRef.current?.(false);
-                onVrStatusNoticeRef.current("Очаг возгорания потушен");
+                notify("Очаг возгорания потушен");
               }
             }
           } else if (!waterSprayManualRef.current && !foamSprayManualRef.current) {
@@ -1965,6 +3760,86 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
                 playerPos.y = groundYUnderFeet;
                 playerVelY = 0;
                 playerGrounded = true;
+              }
+            }
+
+            // --- Anti-trap: remember safe spots, detect deep falls, clipping and being stuck ---
+            {
+              // Fall tracking
+              if (!playerGrounded) {
+                if (!wasAirborne) {
+                  wasAirborne = true;
+                  fallStartY = playerPos.y;
+                }
+              } else if (wasAirborne) {
+                wasAirborne = false;
+                if (fallStartY - playerPos.y > 3 * s) {
+                  pitLock = true;
+                  pitLandX = playerPos.x;
+                  pitLandZ = playerPos.z;
+                  notify(
+                    isVrPresenting
+                      ? "Вы упали. Зажмите оба грипа на 1 с, чтобы выбраться"
+                      : "Вы упали. Нажмите T, чтобы выбраться на безопасное место",
+                  );
+                }
+              }
+              if (
+                pitLock &&
+                Math.hypot(playerPos.x - pitLandX, playerPos.z - pitLandZ) > 15 * s
+              ) {
+                pitLock = false;
+              }
+
+              // Remember safe standing spots (open floor, not inside / under geometry)
+              if (playerGrounded && !pitLock) {
+                const lastSpot = safeSpots[safeSpots.length - 1];
+                const farEnough =
+                  !lastSpot ||
+                  (playerPos.x - lastSpot.x) ** 2 + (playerPos.z - lastSpot.z) ** 2 >=
+                    (2.5 * s) ** 2;
+                if (farEnough && probeStandingSpot(playerPos.x, playerPos.y, playerPos.z, s) !== null) {
+                  safeSpots.push({ x: playerPos.x, y: playerPos.y, z: playerPos.z });
+                  if (safeSpots.length > 80) safeSpots.shift();
+                }
+              }
+
+              // Head inside geometry (clipped into a texture)?
+              headCheckAcc += dt;
+              if (headCheckAcc >= 0.2) {
+                headCheckAcc = 0;
+                _spawnOrigin.set(playerPos.x, playerPos.y + 1.0 * s, playerPos.z);
+                _spawnRay.set(_spawnOrigin, _UP);
+                _spawnRay.near = 0;
+                _spawnRay.far = 0.7 * s;
+                headBlocked =
+                  (raycastTargets.wallTargets.length > 0 &&
+                    _spawnRay.intersectObjects(raycastTargets.wallTargets, false).length > 0) ||
+                  (raycastTargets.groundTargets.length > 0 &&
+                    _spawnRay.intersectObjects(raycastTargets.groundTargets, false).length > 0);
+              }
+              headBlockedTimer = headBlocked ? headBlockedTimer + dt : 0;
+
+              // Pushing the stick but not getting anywhere?
+              stuckAcc += dt;
+              if (stuckAcc >= 0.5) {
+                stuckAcc = 0;
+                if (Number.isNaN(stuckRefX)) {
+                  stuckRefX = playerPos.x;
+                  stuckRefZ = playerPos.z;
+                }
+                const movedSq = (playerPos.x - stuckRefX) ** 2 + (playerPos.z - stuckRefZ) ** 2;
+                stuckTime = isPlayerMoving && movedSq < (0.35 * s) ** 2 ? stuckTime + 0.5 : 0;
+                stuckRefX = playerPos.x;
+                stuckRefZ = playerPos.z;
+              }
+
+              const lastSafeY = safeSpots.length > 0 ? safeSpots[safeSpots.length - 1]!.y : g;
+              const inPit = pitLock || playerPos.y < lastSafeY - 2.5 * s;
+              if (performance.now() > rescueCooldownUntil) {
+                if (playerPos.y < g - 6 * s) rescuePlayer("void");
+                else if (headBlockedTimer > 1.2) rescuePlayer("clipped");
+                else if (inPit && stuckTime >= 3) rescuePlayer("stuck");
               }
             }
 
@@ -2096,7 +3971,13 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
             if (isVrPresenting) {
               cameraRig.rotation.order = "YXZ";
-              cameraRig.position.set(truckPos.x, truckPos.y + 1.15 * s, truckPos.z);
+              // Open-top driver seat: sit above the cab roof, slightly ahead of centre, so the road is visible
+              const seatForward = 1.6 * s;
+              cameraRig.position.set(
+                truckPos.x + Math.sin(truckYaw) * seatForward,
+                truckPos.y + 2.2 * s,
+                truckPos.z + Math.cos(truckYaw) * seatForward,
+              );
               cameraRig.rotation.set(0, truckYaw + Math.PI, 0);
               cameraRig.scale.setScalar(s);
             } else if (!isSplitView) {
@@ -2120,6 +4001,11 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           }
 
           if (truckRig) {
+            const wantTruckXray = mode === "fire_truck" && isVrPresenting;
+            if (wantTruckXray !== truckXrayOn) {
+              setTruckXray(truckRig.group, wantTruckXray);
+              truckXrayOn = wantTruckXray;
+            }
             truckRig.group.position.copy(truckPos);
             truckRig.group.rotation.y = truckYaw;
 
@@ -2459,7 +4345,7 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
                 ? Math.round((1 - sumIntensity / activeFires.length) * 100)
                 : 100;
 
-            onHudUpdateRef.current({
+            emitHud({
               dosimeter,
               activeFires: activeCount,
               totalFires: activeFires.length,
@@ -2585,6 +4471,9 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
           }
 
           renderer.render(scene, camera);
+          if (isVrPresenting) {
+            renderMirrorFrame(performance.now(), dt, siteAnalysis.unitScale);
+          }
         }
       } catch (err) {
         if (vrTickErrorCount < 5) {
@@ -2646,6 +4535,8 @@ export const SiteAssemblyCanvas = memo(function SiteAssemblyCanvas({
 
       controls.dispose();
       envTarget?.dispose();
+      mirrorRT?.dispose();
+      if (mirrorCanvas.parentNode === container) container.removeChild(mirrorCanvas);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

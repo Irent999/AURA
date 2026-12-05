@@ -367,6 +367,11 @@ export function SiteAssemblyModal({
         onHeldToolChange={setHeldTool}
         onToggleSiren={handleToggleSiren}
         onActivateMchs={handleActivateMchs}
+        onToggleMchs={handleToggleMchs}
+        onSelectScenario={handleSelectScenario}
+        onJumpZone={handleJumpZone}
+        onResetScenario={handleResetScenario}
+        onToggleSection={handleToggleSectionMode}
         onWaterSprayChange={setWaterSprayManual}
         onFoamSprayChange={setFoamSprayManual}
         onVrStatusNotice={setVrNotice}
@@ -484,34 +489,6 @@ export function SiteAssemblyModal({
         </div>
       )}
 
-      {/* Active VR Spectator Overlay (prevents bare black viewport on desktop tab while HMD presents) */}
-      {analysis && hud?.vrActive && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-          <div
-            className="flex flex-col items-center gap-2.5 px-6 py-4 rounded-xl border pointer-events-auto text-center max-w-md"
-            style={{
-              backgroundColor: "rgba(12, 18, 30, 0.92)",
-              borderColor: "rgba(34, 211, 238, 0.45)",
-            }}
-          >
-            <div className="flex items-center gap-2 text-cyan-300 text-sm font-semibold">
-              <Glasses className="w-4 h-4" />
-              VR-режим активен · Изображение выводится в шлем
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Управление: левый стик/трекпад — движение, правый — поворот, курок — подача воды/пены,
-              боковая кнопка — действие [E] / АЦ-40.
-            </p>
-            <button
-              type="button"
-              onClick={() => setVrToggleNonce((n) => n + 1)}
-              className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors"
-            >
-              Выйти из VR
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Sleek Bottom Floating Controls */}
       {analysis && (

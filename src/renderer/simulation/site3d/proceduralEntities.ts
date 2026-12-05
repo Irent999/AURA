@@ -1,6 +1,15 @@
 import * as THREE from "three";
 import type { HeldToolId, PlumeVisualBehavior } from "./types";
 
+/**
+ * In VR the camera rig is scaled by unitScale, so point-sprite sizes (sizeAttenuation) look 1/unitScale times smaller.
+ * The canvas sets this multiplier (1/unitScale inside the headset, 1 otherwise) for effects that animate their own size.
+ */
+let vrPointSizeScale = 1;
+export function setVrPointSizeScale(k: number): void {
+  vrPointSizeScale = k;
+}
+
 let sharedFlameTex: THREE.CanvasTexture | null = null;
 let sharedSmokeTex: THREE.CanvasTexture | null = null;
 let sharedWaterTex: THREE.CanvasTexture | null = null;
@@ -1427,6 +1436,7 @@ export function createFireSmokeRig(
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
+  flameMat.userData.vrManaged = true;
   const flamePoints = new THREE.Points(flameGeo, flameMat);
   flamePoints.frustumCulled = false;
   flamePoints.renderOrder = 3;
@@ -1456,7 +1466,9 @@ export function createFireSmokeRig(
 
     flameMat.opacity = clamped * (behavior === "chronic" ? 0.55 : 0.96);
     flameMat.size =
-      ((behavior === "acute" ? 6.5 : behavior === "chronic" ? 3.0 : 5.2) + clamped * 5.8) * s;
+      ((behavior === "acute" ? 6.5 : behavior === "chronic" ? 3.0 : 5.2) + clamped * 5.8) *
+      s *
+      vrPointSizeScale;
 
     // Update flame particle positions & yellow-white -> orange -> crimson gradient
     const fArr = (flameGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
@@ -1714,7 +1726,7 @@ export function createWaterJetRig(
   variant: "monitor" | "foam" | "hose" = "monitor",
 ): WaterJetRig {
   const s = unitScale;
-  const COUNT = variant === "foam" ? 20 : 28;
+  const COUNT = variant === "foam" ? 70 : variant === "hose" ? 100 : 130;
   const positions = new Float32Array(COUNT * 3);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
